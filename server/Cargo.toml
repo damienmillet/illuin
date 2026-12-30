@@ -1,0 +1,22 @@
+[package]
+name = "illuin"
+description = "Self-hosted uptime monitor — single static binary"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "illuin"
+path = "src/main.rs"
+
+[dependencies]
+illuin-core = { path = "../core" }
+illuin-checker = { path = "../checker" }
+illuin-notify = { path = "../notify" }
+illuin-storage = { path = "../storage" }
+illuin-web = { path = "../web" }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+anyhow.workspace = true
