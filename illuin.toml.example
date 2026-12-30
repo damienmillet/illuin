@@ -1,0 +1,45 @@
+[server]
+host = "127.0.0.1"
+port = 8080
+# admin_token = "change-me-in-production"
+
+[database]
+path = "illuin.db"
+retention_days = 90
+
+# HTTP monitor with keyword detection
+[[monitors]]
+name = "Example Website"
+type = "http"
+url = "https://example.com"
+expected_status = 200
+keyword = "Example"
+interval_seconds = 60
+timeout_seconds = 30
+retries = 3
+
+# HTTP monitor with JSON assertion
+[[monitors]]
+name = "API Health Check"
+type = "http"
+url = "https://httpbin.org/json"
+json_path = "slideshow.title"
+json_expected = "Sample Slide Show"
+interval_seconds = 30
+
+# TCP monitor
+[[monitors]]
+name = "HTTP Port Check"
+type = "tcp"
+host = "example.com"
+port = 80
+interval_seconds = 60
+
+# ICMP ping monitor
+[[monitors]]
+name = "Gateway Ping"
+type = "icmp"
+host = "192.168.1.1"
+packet_count = 3
+loss_tolerance_percent = 30
+interval_seconds = 30
