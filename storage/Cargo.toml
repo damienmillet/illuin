@@ -9,9 +9,7 @@ repository.workspace = true
 [dependencies]
 illuin-core = { path = "../core" }
 tokio.workspace = true
-serde.workspace = true
 serde_json.workspace = true
-tracing.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 uuid.workspace = true

@@ -7,10 +7,3 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-illuin-core = { path = "../core" }
-illuin-storage = { path = "../storage" }
-tokio.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-tracing.workspace = true
-anyhow.workspace = true

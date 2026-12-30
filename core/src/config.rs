@@ -1,0 +1,362 @@
+//! Configuration parsing and validation.
+
+use crate::model::{Monitor, MonitorConfig, MonitorType};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+/// Application configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Config {
+    #[serde(default)]
+    pub server: ServerConfig,
+    #[serde(default)]
+    pub database: DatabaseConfig,
+    #[serde(default)]
+    pub monitors: Vec<MonitorEntry>,
+    #[serde(default)]
+    pub notifications: Vec<NotificationConfig>,
+}
+
+/// HTTP server configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServerConfig {
+    #[serde(default = "default_host")]
+    pub host: String,
+    #[serde(default = "default_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub admin_token: Option<String>,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            host: default_host(),
+            port: default_port(),
+            admin_token: None,
+        }
+    }
+}
+
+fn default_host() -> String {
+    "127.0.0.1".to_string()
+}
+fn default_port() -> u16 {
+    8080
+}
+
+/// Database configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DatabaseConfig {
+    #[serde(default = "default_db_path")]
+    pub path: String,
+    #[serde(default = "default_retention_days")]
+    pub retention_days: u32,
+}
+
+impl Default for DatabaseConfig {
+    fn default() -> Self {
+        Self {
+            path: default_db_path(),
+            retention_days: default_retention_days(),
+        }
+    }
+}
+
+fn default_db_path() -> String {
+    "illuin.db".to_string()
+}
+fn default_retention_days() -> u32 {
+    90
+}
+
+/// A monitor entry in the configuration file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MonitorEntry {
+    pub name: String,
+    #[serde(flatten)]
+    pub config: MonitorConfig,
+    #[serde(default = "default_interval")]
+    pub interval_seconds: u64,
+    #[serde(default = "default_timeout")]
+    pub timeout_seconds: u64,
+    #[serde(default = "default_retries")]
+    pub retries: u32,
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+fn default_interval() -> u64 {
+    60
+}
+fn default_timeout() -> u64 {
+    30
+}
+fn default_retries() -> u32 {
+    3
+}
+fn default_enabled() -> bool {
+    true
+}
+
+impl MonitorEntry {
+    /// Convert a config entry to a Monitor domain object.
+    pub fn to_monitor(&self) -> Monitor {
+        let monitor_type = match &self.config {
+            MonitorConfig::Http { .. } => MonitorType::Http,
+            MonitorConfig::Tcp { .. } => MonitorType::Tcp,
+            MonitorConfig::Icmp { .. } => MonitorType::Icmp,
+        };
+        Monitor {
+            id: uuid::Uuid::new_v4(),
+            name: self.name.clone(),
+            monitor_type,
+            config: self.config.clone(),
+            interval_seconds: self.interval_seconds,
+            timeout_seconds: self.timeout_seconds,
+            retries: self.retries,
+            enabled: self.enabled,
+            group: self.group.clone(),
+            tags: self.tags.clone(),
+        }
+    }
+}
+
+/// Notification channel configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum NotificationConfig {
+    Webhook { url: String },
+    Discord { webhook_url: String },
+    Slack { webhook_url: String },
+    Ntfy { topic_url: String },
+}
+
+/// Configuration error with line information.
+#[derive(Debug)]
+pub struct ConfigError {
+    pub message: String,
+    pub line: Option<usize>,
+}
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.line {
+            Some(line) => write!(f, "Line {}: {}", line, self.message),
+            None => write!(f, "{}", self.message),
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+impl Config {
+    /// Load configuration from a TOML file.
+    pub fn load<P: AsRef<Path>>(path: P) -> Result<Self, Vec<ConfigError>> {
+        let content = std::fs::read_to_string(path.as_ref()).map_err(|e| {
+            vec![ConfigError {
+                message: format!("Failed to read config file: {e}"),
+                line: None,
+            }]
+        })?;
+
+        Self::parse(&content)
+    }
+
+    /// Parse configuration from a TOML string.
+    pub fn parse(content: &str) -> Result<Self, Vec<ConfigError>> {
+        let config: Config = toml::from_str(content).map_err(|e| {
+            let line = e.span().map(|span| content[..span.start].lines().count());
+            vec![ConfigError {
+                message: e.message().to_string(),
+                line,
+            }]
+        })?;
+
+        config.validate()
+    }
+
+    /// Validate the configuration.
+    fn validate(&self) -> Result<Self, Vec<ConfigError>> {
+        let mut errors = Vec::new();
+
+        // Validate server config
+        if self.server.port == 0 {
+            errors.push(ConfigError {
+                message: "Server port cannot be 0".to_string(),
+                line: None,
+            });
+        }
+
+        // Validate database config
+        if self.database.path.trim().is_empty() {
+            errors.push(ConfigError {
+                message: "Database path cannot be empty".to_string(),
+                line: None,
+            });
+        }
+
+        if self.database.retention_days == 0 {
+            errors.push(ConfigError {
+                message: "Retention days must be at least 1".to_string(),
+                line: None,
+            });
+        }
+
+        // Validate monitors
+        for (i, entry) in self.monitors.iter().enumerate() {
+            let monitor = entry.to_monitor();
+            if let Err(monitor_errors) = monitor.validate() {
+                for err in monitor_errors {
+                    errors.push(ConfigError {
+                        message: format!("Monitor '{}': {}", entry.name, err),
+                        line: None,
+                    });
+                }
+            }
+
+            // Check for duplicate names
+            if self
+                .monitors
+                .iter()
+                .filter(|m| m.name == entry.name)
+                .count()
+                > 1
+            {
+                errors.push(ConfigError {
+                    message: format!("Duplicate monitor name: '{}'", entry.name),
+                    line: None,
+                });
+            }
+
+            let _ = i;
+        }
+
+        if errors.is_empty() {
+            Ok(self.clone())
+        } else {
+            Err(errors)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_valid_config() {
+        let toml = r#"
+[server]
+host = "0.0.0.0"
+port = 9090
+
+[database]
+path = "/var/lib/illuin/illuin.db"
+retention_days = 30
+
+[[monitors]]
+name = "Example Website"
+type = "http"
+url = "https://example.com"
+expected_status = 200
+interval_seconds = 30
+"#;
+
+        let config = Config::parse(toml).expect("Valid config should parse");
+        assert_eq!(config.server.port, 9090);
+        assert_eq!(config.monitors.len(), 1);
+        assert_eq!(config.monitors[0].name, "Example Website");
+    }
+
+    #[test]
+    fn test_parse_minimal_config() {
+        let toml = r#"
+[[monitors]]
+name = "Test"
+type = "http"
+url = "https://example.com"
+"#;
+
+        let config = Config::parse(toml).expect("Minimal config should parse");
+        assert_eq!(config.server.port, 8080); // default
+        assert_eq!(config.monitors[0].interval_seconds, 60); // default
+        assert_eq!(config.monitors[0].retries, 3); // default
+    }
+
+    #[test]
+    fn test_parse_invalid_toml() {
+        let toml = "invalid toml [[[";
+        let result = Config::parse(toml);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_validate_duplicate_names() {
+        let toml = r#"
+[[monitors]]
+name = "Duplicate"
+type = "http"
+url = "https://example.com"
+
+[[monitors]]
+name = "Duplicate"
+type = "http"
+url = "https://example.org"
+"#;
+
+        let result = Config::parse(toml);
+        assert!(result.is_err());
+        let errors = result.unwrap_err();
+        assert!(errors.iter().any(|e| e.message.contains("Duplicate")));
+    }
+
+    #[test]
+    fn test_validate_empty_monitor_name() {
+        let toml = r#"
+[[monitors]]
+name = ""
+type = "http"
+url = "https://example.com"
+"#;
+
+        let result = Config::parse(toml);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_monitor_entry_to_monitor() {
+        let entry = MonitorEntry {
+            name: "Test".to_string(),
+            config: MonitorConfig::Http {
+                url: "https://example.com".to_string(),
+                expected_status: Some(200),
+                keyword: None,
+                keyword_inverted: false,
+                json_path: None,
+                json_expected: None,
+                follow_redirects: true,
+                basic_auth_user: None,
+                basic_auth_password: None,
+                headers: Vec::new(),
+            },
+            interval_seconds: 30,
+            timeout_seconds: 10,
+            retries: 5,
+            enabled: true,
+            group: Some("web".to_string()),
+            tags: vec!["prod".to_string()],
+        };
+
+        let monitor = entry.to_monitor();
+        assert_eq!(monitor.name, "Test");
+        assert_eq!(monitor.monitor_type, MonitorType::Http);
+        assert_eq!(monitor.interval_seconds, 30);
+        assert_eq!(monitor.retries, 5);
+        assert_eq!(monitor.group, Some("web".to_string()));
+    }
+}

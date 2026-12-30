@@ -11,11 +11,6 @@ name = "illuin"
 path = "src/main.rs"
 
 [dependencies]
-illuin-core = { path = "../core" }
-illuin-checker = { path = "../checker" }
-illuin-notify = { path = "../notify" }
-illuin-storage = { path = "../storage" }
-illuin-web = { path = "../web" }
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
