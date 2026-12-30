@@ -1,0 +1,15 @@
+[package]
+name = "illuin-storage"
+description = "Storage layer (Storage trait + SQLite backend) for Illuin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+illuin-core = { path = "../core" }
+tokio.workspace = true
+serde.workspace = true
+tracing.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
