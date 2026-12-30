@@ -1,0 +1,47 @@
+[Unit]
+Description=Illuin Uptime Monitor
+Documentation=https://github.com/damienmillet/illuin
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=illuin
+Group=illuin
+ExecStart=/usr/local/bin/illuin
+WorkingDirectory=/var/lib/illuin
+Restart=on-failure
+RestartSec=5s
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RemoveIPC=true
+
+# Required for ICMP ping
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+
+# State directory
+StateDirectory=illuin
+ReadWritePaths=/var/lib/illuin
+
+# Environment
+Environment=RUST_LOG=info
+Environment=ILLUIN_HOST=127.0.0.1
+Environment=ILLUIN_PORT=8080
+
+[Install]
+WantedBy=multi-user.target
