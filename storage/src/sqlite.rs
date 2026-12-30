@@ -188,7 +188,7 @@ impl Storage for SqliteStorage {
                     "INSERT INTO checks (monitor_id, timestamp, success, latency_ms, error, cause, details_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                     rusqlite::params![
                         result.monitor_id.to_string(),
-                        result.timestamp.to_rfc3339(),
+                        result.timestamp.to_string(),
                         if result.success { 1i64 } else { 0i64 },
                         result.latency_ms as i64,
                         result.error,
@@ -247,8 +247,8 @@ impl Storage for SqliteStorage {
                         incident.state.to_string(),
                         incident.cause.to_string(),
                         incident.message,
-                        incident.started_at.to_rfc3339(),
-                        incident.resolved_at.map(|d| d.to_rfc3339()),
+                        incident.started_at.to_string(),
+                        incident.resolved_at.map(|d| d.to_string()),
                         if incident.acknowledged { 1i64 } else { 0i64 },
                         incident.notifications_sent as i64,
                     ],
@@ -456,9 +456,9 @@ fn row_to_check_result(row: &rusqlite::Row) -> rusqlite::Result<CheckResult> {
 
     Ok(CheckResult {
         monitor_id: Uuid::from_str(&monitor_id_str).map_err(serde_err)?,
-        timestamp: chrono::DateTime::parse_from_rfc3339(&timestamp_str)
-            .map_err(serde_err)?
-            .with_timezone(&chrono::Utc),
+        timestamp: timestamp_str
+            .parse::<jiff::Timestamp>()
+            .map_err(serde_err)?,
         success: success != 0,
         latency_ms: latency_ms as u64,
         error,
@@ -505,14 +505,10 @@ fn row_to_incident(row: &rusqlite::Row) -> rusqlite::Result<Incident> {
         state,
         cause,
         message,
-        started_at: chrono::DateTime::parse_from_rfc3339(&started_at_str)
-            .map_err(serde_err)?
-            .with_timezone(&chrono::Utc),
-        resolved_at: resolved_at_str.and_then(|s| {
-            chrono::DateTime::parse_from_rfc3339(&s)
-                .ok()
-                .map(|d| d.with_timezone(&chrono::Utc))
-        }),
+        started_at: started_at_str
+            .parse::<jiff::Timestamp>()
+            .map_err(serde_err)?,
+        resolved_at: resolved_at_str.and_then(|s| s.parse::<jiff::Timestamp>().ok()),
         acknowledged: acknowledged != 0,
         notifications_sent: notifications_sent as u32,
     })

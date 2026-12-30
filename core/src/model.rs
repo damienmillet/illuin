@@ -271,7 +271,7 @@ fn default_loss_tolerance() -> u8 {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CheckResult {
     pub monitor_id: Uuid,
-    pub timestamp: chrono::DateTime<chrono::Utc>,
+    pub timestamp: jiff::Timestamp,
     pub success: bool,
     pub latency_ms: u64,
     pub error: Option<String>,
@@ -284,7 +284,7 @@ impl CheckResult {
     pub fn success(monitor_id: Uuid, latency_ms: u64, details: CheckDetails) -> Self {
         Self {
             monitor_id,
-            timestamp: chrono::Utc::now(),
+            timestamp: jiff::Timestamp::now(),
             success: true,
             latency_ms,
             error: None,
@@ -303,7 +303,7 @@ impl CheckResult {
     ) -> Self {
         Self {
             monitor_id,
-            timestamp: chrono::Utc::now(),
+            timestamp: jiff::Timestamp::now(),
             success: false,
             latency_ms,
             error: Some(error),
@@ -332,8 +332,8 @@ pub struct Incident {
     pub state: MonitorState,
     pub cause: IncidentCause,
     pub message: String,
-    pub started_at: chrono::DateTime<chrono::Utc>,
-    pub resolved_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub started_at: jiff::Timestamp,
+    pub resolved_at: Option<jiff::Timestamp>,
     pub acknowledged: bool,
     #[serde(default)]
     pub notifications_sent: u32,
@@ -348,7 +348,7 @@ impl Incident {
             state: MonitorState::Down,
             cause,
             message,
-            started_at: chrono::Utc::now(),
+            started_at: jiff::Timestamp::now(),
             resolved_at: None,
             acknowledged: false,
             notifications_sent: 0,
@@ -357,7 +357,7 @@ impl Incident {
 
     /// Marks the incident as resolved.
     pub fn resolve(&mut self) {
-        self.resolved_at = Some(chrono::Utc::now());
+        self.resolved_at = Some(jiff::Timestamp::now());
         self.state = MonitorState::Up;
     }
 
@@ -366,12 +366,10 @@ impl Incident {
         self.resolved_at.is_none()
     }
 
-    /// Returns the duration of the incident so far.
-    pub fn duration(&self) -> chrono::Duration {
-        match self.resolved_at {
-            Some(resolved) => resolved - self.started_at,
-            None => chrono::Utc::now() - self.started_at,
-        }
+    /// Returns the duration of the incident so far, in seconds.
+    pub fn duration_seconds(&self) -> f64 {
+        let end = self.resolved_at.unwrap_or_else(jiff::Timestamp::now);
+        (end.as_second() - self.started_at.as_second()) as f64
     }
 }
 
@@ -589,8 +587,8 @@ mod tests {
     fn test_incident_duration() {
         let monitor_id = Uuid::new_v4();
         let incident = Incident::new(monitor_id, IncidentCause::Timeout, "Test".to_string());
-        let duration = incident.duration();
-        assert!(duration.num_seconds() >= 0);
+        let duration = incident.duration_seconds();
+        assert!(duration >= 0.0);
     }
 
     #[test]
