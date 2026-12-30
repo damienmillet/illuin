@@ -10,6 +10,11 @@ repository.workspace = true
 illuin-core = { path = "../core" }
 tokio.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 tracing.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+rusqlite = { version = "0.32", features = ["bundled", "chrono", "uuid"] }
+tokio-rusqlite = "0.6"
