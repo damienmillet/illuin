@@ -1,0 +1,244 @@
+//! State machine for monitor state transitions and incident management.
+
+use crate::model::{CheckResult, Incident, IncidentCause, Monitor, MonitorState};
+use std::collections::HashMap;
+use uuid::Uuid;
+
+/// Tracks consecutive failures/successes for a monitor.
+#[derive(Debug, Clone, Default)]
+pub struct MonitorStatus {
+    pub state: MonitorState,
+    pub consecutive_failures: u32,
+    pub consecutive_successes: u32,
+    pub current_incident_id: Option<Uuid>,
+}
+
+/// State machine that processes check results and manages incidents.
+pub struct StateMachine {
+    statuses: HashMap<Uuid, MonitorStatus>,
+}
+
+impl StateMachine {
+    pub fn new() -> Self {
+        Self {
+            statuses: HashMap::new(),
+        }
+    }
+
+    /// Process a check result and return state transition info.
+    ///
+    /// Returns: (new_state, incident_to_create, incident_to_resolve)
+    pub fn process_result(&mut self, monitor: &Monitor, result: &CheckResult) -> StateTransition {
+        let status = self.statuses.entry(monitor.id).or_default();
+
+        if result.success {
+            status.consecutive_successes += 1;
+            status.consecutive_failures = 0;
+
+            // Recovery: Down -> Up after 1 success
+            if status.state == MonitorState::Down && status.consecutive_successes >= 1 {
+                let incident_id = status.current_incident_id.take();
+                status.state = MonitorState::Up;
+                status.consecutive_successes = 0;
+                return StateTransition {
+                    monitor_id: monitor.id,
+                    old_state: MonitorState::Down,
+                    new_state: MonitorState::Up,
+                    create_incident: None,
+                    resolve_incident: incident_id,
+                };
+            }
+        } else {
+            status.consecutive_failures += 1;
+            status.consecutive_successes = 0;
+
+            // Failure threshold reached: Up -> Down
+            if status.state == MonitorState::Up && status.consecutive_failures >= monitor.retries {
+                status.state = MonitorState::Down;
+                let cause = result.cause.unwrap_or(IncidentCause::Unknown);
+                let incident = Incident::new(
+                    monitor.id,
+                    cause,
+                    result
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| "Check failed".to_string()),
+                );
+                status.current_incident_id = Some(incident.id);
+                status.consecutive_failures = 0;
+
+                return StateTransition {
+                    monitor_id: monitor.id,
+                    old_state: MonitorState::Up,
+                    new_state: MonitorState::Down,
+                    create_incident: Some(incident),
+                    resolve_incident: None,
+                };
+            }
+        }
+
+        StateTransition {
+            monitor_id: monitor.id,
+            old_state: status.state,
+            new_state: status.state,
+            create_incident: None,
+            resolve_incident: None,
+        }
+    }
+
+    /// Get the current state of a monitor.
+    pub fn get_state(&self, monitor_id: Uuid) -> MonitorState {
+        self.statuses
+            .get(&monitor_id)
+            .map(|s| s.state)
+            .unwrap_or(MonitorState::Up)
+    }
+
+    /// Manually set a monitor to maintenance mode.
+    pub fn set_maintenance(&mut self, monitor_id: Uuid, maintenance: bool) {
+        let status = self.statuses.entry(monitor_id).or_default();
+        if maintenance {
+            status.state = MonitorState::Maintenance;
+        } else if status.state == MonitorState::Maintenance {
+            status.state = MonitorState::Up;
+        }
+    }
+
+    /// Pause a monitor (silence without changing config).
+    pub fn pause(&mut self, monitor_id: Uuid) {
+        let status = self.statuses.entry(monitor_id).or_default();
+        status.state = MonitorState::Maintenance;
+    }
+
+    /// Resume a paused monitor.
+    pub fn resume(&mut self, monitor_id: Uuid) {
+        let status = self.statuses.entry(monitor_id).or_default();
+        if status.state == MonitorState::Maintenance {
+            status.state = MonitorState::Up;
+        }
+    }
+}
+
+impl Default for StateMachine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Result of processing a check result through the state machine.
+#[derive(Debug, Clone)]
+pub struct StateTransition {
+    pub monitor_id: Uuid,
+    pub old_state: MonitorState,
+    pub new_state: MonitorState,
+    pub create_incident: Option<Incident>,
+    pub resolve_incident: Option<Uuid>,
+}
+
+impl StateTransition {
+    /// Returns true if the state changed.
+    pub fn state_changed(&self) -> bool {
+        self.old_state != self.new_state
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{CheckDetails, MonitorConfig, MonitorType};
+
+    fn create_test_monitor(retries: u32) -> Monitor {
+        Monitor {
+            id: Uuid::new_v4(),
+            name: "Test".to_string(),
+            monitor_type: MonitorType::Http,
+            config: MonitorConfig::Http {
+                url: "https://example.com".to_string(),
+                expected_status: Some(200),
+                keyword: None,
+                keyword_inverted: false,
+                json_path: None,
+                json_expected: None,
+                follow_redirects: true,
+                basic_auth_user: None,
+                basic_auth_password: None,
+                headers: Vec::new(),
+            },
+            interval_seconds: 60,
+            timeout_seconds: 30,
+            retries,
+            enabled: true,
+            group: None,
+            tags: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn test_state_transition_up_to_down() {
+        let mut sm = StateMachine::new();
+        let monitor = create_test_monitor(3);
+
+        // First two failures: no transition
+        for _ in 0..2 {
+            let result = CheckResult::failure(
+                monitor.id,
+                100,
+                "Timeout".to_string(),
+                IncidentCause::Timeout,
+                CheckDetails::default(),
+            );
+            let transition = sm.process_result(&monitor, &result);
+            assert!(!transition.state_changed());
+            assert!(transition.create_incident.is_none());
+        }
+
+        // Third failure: transition to Down with incident
+        let result = CheckResult::failure(
+            monitor.id,
+            100,
+            "Timeout".to_string(),
+            IncidentCause::Timeout,
+            CheckDetails::default(),
+        );
+        let transition = sm.process_result(&monitor, &result);
+        assert!(transition.state_changed());
+        assert_eq!(transition.new_state, MonitorState::Down);
+        assert!(transition.create_incident.is_some());
+    }
+
+    #[test]
+    fn test_state_transition_down_to_up() {
+        let mut sm = StateMachine::new();
+        let monitor = create_test_monitor(1);
+
+        // Fail once to go Down
+        let fail_result = CheckResult::failure(
+            monitor.id,
+            100,
+            "Timeout".to_string(),
+            IncidentCause::Timeout,
+            CheckDetails::default(),
+        );
+        sm.process_result(&monitor, &fail_result);
+        assert_eq!(sm.get_state(monitor.id), MonitorState::Down);
+
+        // Success to recover
+        let success_result = CheckResult::success(monitor.id, 50, CheckDetails::default());
+        let transition = sm.process_result(&monitor, &success_result);
+        assert!(transition.state_changed());
+        assert_eq!(transition.new_state, MonitorState::Up);
+        assert!(transition.resolve_incident.is_some());
+    }
+
+    #[test]
+    fn test_pause_resume() {
+        let mut sm = StateMachine::new();
+        let monitor = create_test_monitor(3);
+
+        sm.pause(monitor.id);
+        assert_eq!(sm.get_state(monitor.id), MonitorState::Maintenance);
+
+        sm.resume(monitor.id);
+        assert_eq!(sm.get_state(monitor.id), MonitorState::Up);
+    }
+}
