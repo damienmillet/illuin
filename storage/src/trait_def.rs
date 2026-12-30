@@ -1,1 +1,80 @@
 //! Storage trait definition.
+//!
+//! This trait abstracts the storage backend, allowing SQLite (default)
+//! and future PostgreSQL support without changing the rest of the codebase.
+
+use async_trait::async_trait;
+use illuin_core::{CheckResult, Incident, Monitor, MonitorState, UptimeSummary};
+use uuid::Uuid;
+
+/// Storage backend trait.
+///
+/// All operations are async. Implementations must be thread-safe.
+#[async_trait]
+pub trait Storage: Send + Sync {
+    /// Run database migrations.
+    async fn migrate(&self) -> anyhow::Result<()>;
+
+    // --- Monitors ---
+
+    /// Create a new monitor.
+    async fn create_monitor(&self, monitor: &Monitor) -> anyhow::Result<()>;
+
+    /// Get a monitor by ID.
+    async fn get_monitor(&self, id: Uuid) -> anyhow::Result<Option<Monitor>>;
+
+    /// List all monitors.
+    async fn list_monitors(&self) -> anyhow::Result<Vec<Monitor>>;
+
+    /// Update an existing monitor.
+    async fn update_monitor(&self, monitor: &Monitor) -> anyhow::Result<()>;
+
+    /// Delete a monitor and all its associated data.
+    async fn delete_monitor(&self, id: Uuid) -> anyhow::Result<()>;
+
+    /// Update the state of a monitor.
+    async fn set_monitor_state(&self, id: Uuid, state: MonitorState) -> anyhow::Result<()>;
+
+    // --- Check results ---
+
+    /// Record a check result.
+    async fn record_check(&self, result: &CheckResult) -> anyhow::Result<()>;
+
+    /// Get recent check results for a monitor.
+    async fn get_checks(&self, monitor_id: Uuid, limit: usize) -> anyhow::Result<Vec<CheckResult>>;
+
+    /// Purge check results older than the given number of days.
+    async fn purge_old_checks(&self, older_than_days: u32) -> anyhow::Result<u64>;
+
+    // --- Incidents ---
+
+    /// Create a new incident.
+    async fn create_incident(&self, incident: &Incident) -> anyhow::Result<()>;
+
+    /// Get an incident by ID.
+    async fn get_incident(&self, id: Uuid) -> anyhow::Result<Option<Incident>>;
+
+    /// List incidents for a monitor.
+    async fn list_incidents(&self, monitor_id: Uuid) -> anyhow::Result<Vec<Incident>>;
+
+    /// List all ongoing (unresolved) incidents.
+    async fn list_ongoing_incidents(&self) -> anyhow::Result<Vec<Incident>>;
+
+    /// Resolve an incident.
+    async fn resolve_incident(&self, id: Uuid) -> anyhow::Result<()>;
+
+    /// Acknowledge an incident (stops reminders).
+    async fn acknowledge_incident(&self, id: Uuid) -> anyhow::Result<()>;
+
+    /// Increment the notification count for an incident.
+    async fn increment_notification_count(&self, id: Uuid) -> anyhow::Result<()>;
+
+    // --- Uptime summaries ---
+
+    /// Calculate uptime summary for a monitor over a period.
+    async fn get_uptime_summary(
+        &self,
+        monitor_id: Uuid,
+        period_hours: u32,
+    ) -> anyhow::Result<UptimeSummary>;
+}
