@@ -11,7 +11,11 @@ name = "illuin"
 path = "src/main.rs"
 
 [dependencies]
+illuin-core = { path = "../core" }
+illuin-storage = { path = "../storage" }
+illuin-web = { path = "../web" }
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 anyhow.workspace = true
+axum = "0.8"
