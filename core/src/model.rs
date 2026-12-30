@@ -1,29 +1,84 @@
 //! Core domain types: Monitor, Check, Incident, State.
 
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use uuid::Uuid;
 
 /// Type of monitor check.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum MonitorType {
     Http,
     Tcp,
     Icmp,
+    // M1 types (reserved for future use)
+    Push,
+    Dns,
+    Tls,
+    // M2 types (reserved for future use)
+    StartTls,
+    Postgres,
+    Mysql,
+    Udp,
+    Grpc,
+    Ntp,
+}
+
+impl fmt::Display for MonitorType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            MonitorType::Http => write!(f, "http"),
+            MonitorType::Tcp => write!(f, "tcp"),
+            MonitorType::Icmp => write!(f, "icmp"),
+            MonitorType::Push => write!(f, "push"),
+            MonitorType::Dns => write!(f, "dns"),
+            MonitorType::Tls => write!(f, "tls"),
+            MonitorType::StartTls => write!(f, "starttls"),
+            MonitorType::Postgres => write!(f, "postgres"),
+            MonitorType::Mysql => write!(f, "mysql"),
+            MonitorType::Udp => write!(f, "udp"),
+            MonitorType::Grpc => write!(f, "grpc"),
+            MonitorType::Ntp => write!(f, "ntp"),
+        }
+    }
 }
 
 /// State of a monitor.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum MonitorState {
+    #[default]
     Up,
     Down,
     Degraded,
     Maintenance,
 }
 
+impl fmt::Display for MonitorState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            MonitorState::Up => write!(f, "up"),
+            MonitorState::Down => write!(f, "down"),
+            MonitorState::Degraded => write!(f, "degraded"),
+            MonitorState::Maintenance => write!(f, "maintenance"),
+        }
+    }
+}
+
+impl MonitorState {
+    /// Returns true if the monitor is considered operational.
+    pub fn is_operational(&self) -> bool {
+        matches!(self, MonitorState::Up | MonitorState::Degraded)
+    }
+
+    /// Returns true if the monitor is in a down state.
+    pub fn is_down(&self) -> bool {
+        matches!(self, MonitorState::Down)
+    }
+}
+
 /// Root cause of an incident.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum IncidentCause {
     Timeout,
@@ -33,7 +88,26 @@ pub enum IncidentCause {
     HttpCode,
     KeywordMismatch,
     JsonAssertion,
+    BannerMismatch,
+    PacketLoss,
     Unknown,
+}
+
+impl fmt::Display for IncidentCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            IncidentCause::Timeout => write!(f, "timeout"),
+            IncidentCause::Dns => write!(f, "dns"),
+            IncidentCause::ConnectionRefused => write!(f, "connection_refused"),
+            IncidentCause::Ssl => write!(f, "ssl"),
+            IncidentCause::HttpCode => write!(f, "http_code"),
+            IncidentCause::KeywordMismatch => write!(f, "keyword_mismatch"),
+            IncidentCause::JsonAssertion => write!(f, "json_assertion"),
+            IncidentCause::BannerMismatch => write!(f, "banner_mismatch"),
+            IncidentCause::PacketLoss => write!(f, "packet_loss"),
+            IncidentCause::Unknown => write!(f, "unknown"),
+        }
+    }
 }
 
 /// A monitor configuration.
@@ -47,6 +121,98 @@ pub struct Monitor {
     pub timeout_seconds: u64,
     pub retries: u32,
     pub enabled: bool,
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+impl Monitor {
+    /// Creates a new monitor with default values.
+    pub fn new(name: String, monitor_type: MonitorType, config: MonitorConfig) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            name,
+            monitor_type,
+            config,
+            interval_seconds: 60,
+            timeout_seconds: 30,
+            retries: 3,
+            enabled: true,
+            group: None,
+            tags: Vec::new(),
+        }
+    }
+
+    /// Validates the monitor configuration.
+    pub fn validate(&self) -> Result<(), Vec<String>> {
+        let mut errors = Vec::new();
+
+        if self.name.trim().is_empty() {
+            errors.push("Monitor name cannot be empty".to_string());
+        }
+
+        if self.interval_seconds == 0 {
+            errors.push("Interval must be at least 1 second".to_string());
+        }
+
+        if self.interval_seconds > 86400 {
+            errors.push("Interval cannot exceed 24 hours (86400 seconds)".to_string());
+        }
+
+        if self.timeout_seconds == 0 {
+            errors.push("Timeout must be at least 1 second".to_string());
+        }
+
+        if self.timeout_seconds > self.interval_seconds {
+            errors.push("Timeout cannot exceed interval".to_string());
+        }
+
+        if self.retries == 0 {
+            errors.push("Retries must be at least 1".to_string());
+        }
+
+        // Validate monitor-type-specific config
+        match &self.config {
+            MonitorConfig::Http { url, .. } => {
+                if url.trim().is_empty() {
+                    errors.push("HTTP URL cannot be empty".to_string());
+                }
+                if !url.starts_with("http://") && !url.starts_with("https://") {
+                    errors.push("HTTP URL must start with http:// or https://".to_string());
+                }
+            }
+            MonitorConfig::Tcp { host, port, .. } => {
+                if host.trim().is_empty() {
+                    errors.push("TCP host cannot be empty".to_string());
+                }
+                if *port == 0 {
+                    errors.push("TCP port cannot be 0".to_string());
+                }
+            }
+            MonitorConfig::Icmp {
+                host,
+                packet_count,
+                loss_tolerance_percent,
+            } => {
+                if host.trim().is_empty() {
+                    errors.push("ICMP host cannot be empty".to_string());
+                }
+                if *packet_count == 0 {
+                    errors.push("ICMP packet count must be at least 1".to_string());
+                }
+                if *loss_tolerance_percent > 100 {
+                    errors.push("ICMP loss tolerance cannot exceed 100%".to_string());
+                }
+            }
+        }
+
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+    }
 }
 
 /// Monitor-type-specific configuration.
@@ -55,25 +221,50 @@ pub struct Monitor {
 pub enum MonitorConfig {
     Http {
         url: String,
+        #[serde(default = "default_http_status")]
         expected_status: Option<u16>,
         keyword: Option<String>,
+        #[serde(default)]
         keyword_inverted: bool,
         json_path: Option<String>,
         json_expected: Option<String>,
+        #[serde(default = "default_true")]
         follow_redirects: bool,
         basic_auth_user: Option<String>,
         basic_auth_password: Option<String>,
+        #[serde(default)]
+        headers: Vec<(String, String)>,
     },
     Tcp {
         host: String,
         port: u16,
         banner_expected: Option<String>,
+        #[serde(default = "default_tcp_timeout")]
+        read_timeout_seconds: u64,
     },
     Icmp {
         host: String,
+        #[serde(default = "default_packet_count")]
         packet_count: u32,
+        #[serde(default = "default_loss_tolerance")]
         loss_tolerance_percent: u8,
     },
+}
+
+fn default_http_status() -> Option<u16> {
+    Some(200)
+}
+fn default_true() -> bool {
+    true
+}
+fn default_tcp_timeout() -> u64 {
+    5
+}
+fn default_packet_count() -> u32 {
+    3
+}
+fn default_loss_tolerance() -> u8 {
+    0
 }
 
 /// Result of a single check execution.
@@ -88,6 +279,40 @@ pub struct CheckResult {
     pub details: CheckDetails,
 }
 
+impl CheckResult {
+    /// Creates a successful check result.
+    pub fn success(monitor_id: Uuid, latency_ms: u64, details: CheckDetails) -> Self {
+        Self {
+            monitor_id,
+            timestamp: chrono::Utc::now(),
+            success: true,
+            latency_ms,
+            error: None,
+            cause: None,
+            details,
+        }
+    }
+
+    /// Creates a failed check result.
+    pub fn failure(
+        monitor_id: Uuid,
+        latency_ms: u64,
+        error: String,
+        cause: IncidentCause,
+        details: CheckDetails,
+    ) -> Self {
+        Self {
+            monitor_id,
+            timestamp: chrono::Utc::now(),
+            success: false,
+            latency_ms,
+            error: Some(error),
+            cause: Some(cause),
+            details,
+        }
+    }
+}
+
 /// Detailed timing breakdown for a check.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct CheckDetails {
@@ -95,6 +320,8 @@ pub struct CheckDetails {
     pub connect_ms: Option<u64>,
     pub tls_ms: Option<u64>,
     pub ttfb_ms: Option<u64>,
+    #[serde(default)]
+    pub extra: std::collections::HashMap<String, String>,
 }
 
 /// An incident record.
@@ -108,6 +335,56 @@ pub struct Incident {
     pub started_at: chrono::DateTime<chrono::Utc>,
     pub resolved_at: Option<chrono::DateTime<chrono::Utc>>,
     pub acknowledged: bool,
+    #[serde(default)]
+    pub notifications_sent: u32,
+}
+
+impl Incident {
+    /// Creates a new incident.
+    pub fn new(monitor_id: Uuid, cause: IncidentCause, message: String) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            monitor_id,
+            state: MonitorState::Down,
+            cause,
+            message,
+            started_at: chrono::Utc::now(),
+            resolved_at: None,
+            acknowledged: false,
+            notifications_sent: 0,
+        }
+    }
+
+    /// Marks the incident as resolved.
+    pub fn resolve(&mut self) {
+        self.resolved_at = Some(chrono::Utc::now());
+        self.state = MonitorState::Up;
+    }
+
+    /// Returns true if the incident is still ongoing.
+    pub fn is_ongoing(&self) -> bool {
+        self.resolved_at.is_none()
+    }
+
+    /// Returns the duration of the incident so far.
+    pub fn duration(&self) -> chrono::Duration {
+        match self.resolved_at {
+            Some(resolved) => resolved - self.started_at,
+            None => chrono::Utc::now() - self.started_at,
+        }
+    }
+}
+
+/// Uptime summary for a monitor over a period.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UptimeSummary {
+    pub monitor_id: Uuid,
+    pub period_hours: u32,
+    pub uptime_percent: f64,
+    pub total_checks: u64,
+    pub successful_checks: u64,
+    pub incident_count: u32,
+    pub total_downtime_seconds: u64,
 }
 
 #[cfg(test)]
@@ -124,11 +401,217 @@ mod tests {
     }
 
     #[test]
+    fn test_monitor_type_display() {
+        assert_eq!(MonitorType::Http.to_string(), "http");
+        assert_eq!(MonitorType::Tcp.to_string(), "tcp");
+        assert_eq!(MonitorType::Icmp.to_string(), "icmp");
+    }
+
+    #[test]
     fn test_monitor_state_serde() {
         let s = MonitorState::Up;
         let json = serde_json::to_string(&s).unwrap();
         assert_eq!(json, "\"up\"");
         let back: MonitorState = serde_json::from_str(&json).unwrap();
         assert_eq!(back, MonitorState::Up);
+    }
+
+    #[test]
+    fn test_monitor_state_operational() {
+        assert!(MonitorState::Up.is_operational());
+        assert!(MonitorState::Degraded.is_operational());
+        assert!(!MonitorState::Down.is_operational());
+        assert!(!MonitorState::Maintenance.is_operational());
+    }
+
+    #[test]
+    fn test_monitor_state_down() {
+        assert!(MonitorState::Down.is_down());
+        assert!(!MonitorState::Up.is_down());
+    }
+
+    #[test]
+    fn test_incident_cause_display() {
+        assert_eq!(IncidentCause::Timeout.to_string(), "timeout");
+        assert_eq!(IncidentCause::Dns.to_string(), "dns");
+        assert_eq!(
+            IncidentCause::ConnectionRefused.to_string(),
+            "connection_refused"
+        );
+    }
+
+    #[test]
+    fn test_monitor_new() {
+        let config = MonitorConfig::Http {
+            url: "https://example.com".to_string(),
+            expected_status: Some(200),
+            keyword: None,
+            keyword_inverted: false,
+            json_path: None,
+            json_expected: None,
+            follow_redirects: true,
+            basic_auth_user: None,
+            basic_auth_password: None,
+            headers: Vec::new(),
+        };
+        let monitor = Monitor::new("Test".to_string(), MonitorType::Http, config);
+        assert_eq!(monitor.name, "Test");
+        assert_eq!(monitor.interval_seconds, 60);
+        assert_eq!(monitor.timeout_seconds, 30);
+        assert_eq!(monitor.retries, 3);
+        assert!(monitor.enabled);
+    }
+
+    #[test]
+    fn test_monitor_validate_valid() {
+        let config = MonitorConfig::Http {
+            url: "https://example.com".to_string(),
+            expected_status: Some(200),
+            keyword: None,
+            keyword_inverted: false,
+            json_path: None,
+            json_expected: None,
+            follow_redirects: true,
+            basic_auth_user: None,
+            basic_auth_password: None,
+            headers: Vec::new(),
+        };
+        let monitor = Monitor::new("Test".to_string(), MonitorType::Http, config);
+        assert!(monitor.validate().is_ok());
+    }
+
+    #[test]
+    fn test_monitor_validate_empty_name() {
+        let config = MonitorConfig::Http {
+            url: "https://example.com".to_string(),
+            expected_status: Some(200),
+            keyword: None,
+            keyword_inverted: false,
+            json_path: None,
+            json_expected: None,
+            follow_redirects: true,
+            basic_auth_user: None,
+            basic_auth_password: None,
+            headers: Vec::new(),
+        };
+        let mut monitor = Monitor::new("".to_string(), MonitorType::Http, config);
+        monitor.name = "".to_string();
+        let result = monitor.validate();
+        assert!(result.is_err());
+        assert!(result.unwrap_err().iter().any(|e| e.contains("name")));
+    }
+
+    #[test]
+    fn test_monitor_validate_invalid_url() {
+        let config = MonitorConfig::Http {
+            url: "not-a-url".to_string(),
+            expected_status: Some(200),
+            keyword: None,
+            keyword_inverted: false,
+            json_path: None,
+            json_expected: None,
+            follow_redirects: true,
+            basic_auth_user: None,
+            basic_auth_password: None,
+            headers: Vec::new(),
+        };
+        let monitor = Monitor::new("Test".to_string(), MonitorType::Http, config);
+        let result = monitor.validate();
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_monitor_validate_timeout_exceeds_interval() {
+        let config = MonitorConfig::Http {
+            url: "https://example.com".to_string(),
+            expected_status: Some(200),
+            keyword: None,
+            keyword_inverted: false,
+            json_path: None,
+            json_expected: None,
+            follow_redirects: true,
+            basic_auth_user: None,
+            basic_auth_password: None,
+            headers: Vec::new(),
+        };
+        let mut monitor = Monitor::new("Test".to_string(), MonitorType::Http, config);
+        monitor.interval_seconds = 10;
+        monitor.timeout_seconds = 30;
+        let result = monitor.validate();
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_check_result_success() {
+        let id = Uuid::new_v4();
+        let result = CheckResult::success(id, 42, CheckDetails::default());
+        assert!(result.success);
+        assert_eq!(result.monitor_id, id);
+        assert_eq!(result.latency_ms, 42);
+        assert!(result.error.is_none());
+        assert!(result.cause.is_none());
+    }
+
+    #[test]
+    fn test_check_result_failure() {
+        let id = Uuid::new_v4();
+        let result = CheckResult::failure(
+            id,
+            100,
+            "Connection timeout".to_string(),
+            IncidentCause::Timeout,
+            CheckDetails::default(),
+        );
+        assert!(!result.success);
+        assert_eq!(result.error, Some("Connection timeout".to_string()));
+        assert_eq!(result.cause, Some(IncidentCause::Timeout));
+    }
+
+    #[test]
+    fn test_incident_lifecycle() {
+        let monitor_id = Uuid::new_v4();
+        let mut incident = Incident::new(
+            monitor_id,
+            IncidentCause::Timeout,
+            "Check timed out".to_string(),
+        );
+        assert!(incident.is_ongoing());
+        assert!(!incident.acknowledged);
+        assert_eq!(incident.notifications_sent, 0);
+
+        incident.resolve();
+        assert!(!incident.is_ongoing());
+        assert!(incident.resolved_at.is_some());
+        assert_eq!(incident.state, MonitorState::Up);
+    }
+
+    #[test]
+    fn test_incident_duration() {
+        let monitor_id = Uuid::new_v4();
+        let incident = Incident::new(monitor_id, IncidentCause::Timeout, "Test".to_string());
+        let duration = incident.duration();
+        assert!(duration.num_seconds() >= 0);
+    }
+
+    #[test]
+    fn test_monitor_config_http_serde() {
+        let config = MonitorConfig::Http {
+            url: "https://example.com".to_string(),
+            expected_status: Some(200),
+            keyword: Some("ok".to_string()),
+            keyword_inverted: false,
+            json_path: None,
+            json_expected: None,
+            follow_redirects: true,
+            basic_auth_user: None,
+            basic_auth_password: None,
+            headers: Vec::new(),
+        };
+        let json = serde_json::to_string(&config).unwrap();
+        let back: MonitorConfig = serde_json::from_str(&json).unwrap();
+        match back {
+            MonitorConfig::Http { url, .. } => assert_eq!(url, "https://example.com"),
+            _ => panic!("Expected Http config"),
+        }
     }
 }
