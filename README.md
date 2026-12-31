@@ -4,8 +4,6 @@
 
 Self-hosted uptime monitor and status pages in Rust. A single static binary, zero dependencies, no Docker.
 
-> **Note:** Illuin is not affiliated with ILLUIN Technology.
-
 [![CI](https://github.com/damienmillet/illuin/actions/workflows/ci.yml/badge.svg)](https://github.com/damienmillet/illuin/actions/workflows/ci.yml)
 [![Release](https://github.com/damienmillet/illuin/actions/workflows/release.yml/badge.svg)](https://github.com/damienmillet/illuin/actions/workflows/release.yml)
 
