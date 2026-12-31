@@ -233,7 +233,7 @@ Each feature is traced back to its competing origin and prioritized by milestone
 |---|---|---|
 | **M0 — MVP** | HTTP/TCP/ICMP, TOML + UI, states + incidents, SQLite WAL, full REST API, **full clickable dashboard (CRUD)**, webhook Discord/Slack/ntfy alerts, anti-false-positives, static binary + systemd unit, CI + first public release | 3 to 4 weeks |
 | **M1 — Adoptable** | Push/heartbeat, DNS, TLS expiration, email/Telegram, public status page + SVG badges, maintenance, roles, Kuma import, aggregates + retention, `/healthz`, doctor, CLI `check`, read-only MCP + scoped MCP writes | 2 months |
-| **M2 — Team** | Pingwarden-style advanced checks (STARTTLS, DB, UDP, gRPC, NTP), OIDC, status subscribers, remote agents, Postgres backend + HA | 3 months and beyond |
+| **M2 — Team** | Pingwarden-style advanced checks (STARTTLS, DB, UDP, gRPC, NTP), OIDC + MCP OAuth2/OIDC resource-server support, status subscribers, remote agents, Postgres backend + HA | 3 months and beyond |
 
 ## 7. Acceptance Criteria (M0)
 

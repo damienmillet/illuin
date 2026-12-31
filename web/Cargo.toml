@@ -24,3 +24,9 @@ rmcp = { version = "3.17.1", default-features = false, features = ["macros", "tr
 schemars = "1"
 subtle = "2"
 url = "2"
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
+reqwest.workspace = true
+
+[dev-dependencies]
+rand = "0.10"
+rsa = "0.10"

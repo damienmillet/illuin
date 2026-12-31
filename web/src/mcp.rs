@@ -1,13 +1,18 @@
 use crate::AppState;
+
+mod oauth;
+
 use axum::{
     body::{to_bytes, Body},
     extract::State,
-    http::{header, HeaderMap, Method, Request, StatusCode},
+    http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
+    routing::get,
     Router,
 };
 use illuin_core::{Monitor, MonitorConfig, MonitorState, MonitorType};
+pub use oauth::OAuthConfig;
 use rmcp::{
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::{ServerCapabilities, ServerConfig},
@@ -34,10 +39,17 @@ pub enum McpAccess {
     ReadWrite,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum McpAuthError {
+    Unauthorized,
+    InsufficientScope(&'static str),
+}
+
 #[derive(Clone)]
 pub struct McpConfig {
     pub token: Option<String>,
     pub write_token: Option<String>,
+    pub oauth: Option<OAuthConfig>,
     pub allowed_hosts: Vec<String>,
     pub allowed_origins: Vec<String>,
 }
@@ -46,6 +58,7 @@ impl McpConfig {
     pub fn from_env() -> Self {
         let token = env_token("ILLUIN_MCP_TOKEN");
         let write_token = env_token("ILLUIN_MCP_WRITE_TOKEN");
+        let oauth = OAuthConfig::from_env();
         let allowed_hosts = env_list("ILLUIN_MCP_ALLOWED_HOSTS")
             .filter(|hosts| !hosts.is_empty())
             .unwrap_or_else(default_allowed_hosts);
@@ -54,6 +67,7 @@ impl McpConfig {
         Self {
             token,
             write_token,
+            oauth,
             allowed_hosts,
             allowed_origins,
         }
@@ -65,6 +79,7 @@ impl Default for McpConfig {
         Self {
             token: None,
             write_token: None,
+            oauth: None,
             allowed_hosts: default_allowed_hosts(),
             allowed_origins: Vec::new(),
         }
@@ -108,23 +123,50 @@ pub fn routes(state: AppState) -> Router {
             .with_allowed_origins(allowed_origins),
     );
 
-    Router::new()
+    let mcp = Router::new()
         .route_service("/mcp", service)
-        .layer(middleware::from_fn_with_state(state, authenticate))
+        .layer(middleware::from_fn_with_state(state.clone(), authenticate));
+    let metadata = Router::new()
+        .route(
+            "/.well-known/oauth-protected-resource",
+            get(protected_resource_metadata),
+        )
+        .route(
+            "/.well-known/oauth-protected-resource/mcp",
+            get(protected_resource_metadata),
+        )
+        .with_state(state);
+
+    Router::new().merge(metadata).merge(mcp)
+}
+
+async fn protected_resource_metadata(
+    State(state): State<AppState>,
+) -> Result<axum::Json<Value>, StatusCode> {
+    let oauth = state.mcp.oauth.as_ref().ok_or(StatusCode::NOT_FOUND)?;
+    Ok(axum::Json(json!({
+        "resource": oauth.resource_url,
+        "authorization_servers": [oauth.issuer],
+        "scopes_supported": ["mcp:read", "mcp:write"],
+        "bearer_methods_supported": ["header"],
+    })))
 }
 
 impl McpConfig {
-    fn access(&self, headers: &HeaderMap) -> Option<McpAccess> {
-        let provided = bearer_token(headers)?;
+    async fn access(&self, headers: &HeaderMap) -> Result<McpAccess, McpAuthError> {
+        let provided = bearer_token(headers).ok_or(McpAuthError::Unauthorized)?;
         let write_match = token_matches(self.write_token.as_deref(), provided);
         let read_match = token_matches(self.token.as_deref(), provided);
         if write_match {
-            Some(McpAccess::ReadWrite)
-        } else if read_match {
-            Some(McpAccess::Read)
-        } else {
-            None
+            return Ok(McpAccess::ReadWrite);
         }
+        if read_match {
+            return Ok(McpAccess::Read);
+        }
+        if let Some(oauth) = &self.oauth {
+            return oauth.access(provided).await;
+        }
+        Err(McpAuthError::Unauthorized)
     }
 }
 
@@ -138,12 +180,17 @@ async fn authenticate(
     next: Next,
 ) -> Response {
     let (parts, body) = request.into_parts();
-    let Some(access) = state.mcp.access(&parts.headers) else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Bearer")],
-        )
-            .into_response();
+    let access = match state.mcp.access(&parts.headers).await {
+        Ok(access) => access,
+        Err(McpAuthError::Unauthorized) => {
+            return unauthorized_response(
+                &state.mcp,
+                parts.headers.contains_key(header::AUTHORIZATION),
+            );
+        }
+        Err(McpAuthError::InsufficientScope(scope)) => {
+            return forbidden_response(&state.mcp, scope);
+        }
     };
     let body = match to_bytes(body, MAX_MCP_BODY_BYTES).await {
         Ok(body) => body,
@@ -151,19 +198,55 @@ async fn authenticate(
     };
 
     if access == McpAccess::Read && is_write_request(&parts.method, &body) {
-        return (
-            StatusCode::FORBIDDEN,
-            [(
-                header::WWW_AUTHENTICATE,
-                "Bearer error=\"insufficient_scope\", scope=\"mcp:write\"",
-            )],
-        )
-            .into_response();
+        return forbidden_response(&state.mcp, "mcp:write");
     }
 
     let mut request = Request::from_parts(parts, Body::from(body));
     request.extensions_mut().insert(access);
     next.run(request).await
+}
+
+fn unauthorized_response(config: &McpConfig, had_credentials: bool) -> Response {
+    let mut parameters = Vec::new();
+    if had_credentials {
+        parameters.push("error=\"invalid_token\"".to_string());
+    }
+    if let Some(oauth) = &config.oauth {
+        parameters.push(format!(
+            "resource_metadata=\"{}\"",
+            oauth.resource_metadata_url
+        ));
+        parameters.push("scope=\"mcp:read\"".to_string());
+    }
+    let challenge = if parameters.is_empty() {
+        "Bearer".to_string()
+    } else {
+        format!("Bearer {}", parameters.join(", "))
+    };
+    challenge_response(StatusCode::UNAUTHORIZED, challenge)
+}
+
+fn forbidden_response(config: &McpConfig, scope: &str) -> Response {
+    let challenge = config.oauth.as_ref().map_or_else(
+        || format!("Bearer error=\"insufficient_scope\", scope=\"{scope}\""),
+        |oauth| {
+            format!(
+                "Bearer error=\"insufficient_scope\", scope=\"{scope}\", resource_metadata=\"{}\"",
+                oauth.resource_metadata_url
+            )
+        },
+    );
+    challenge_response(StatusCode::FORBIDDEN, challenge)
+}
+
+fn challenge_response(status: StatusCode, challenge: String) -> Response {
+    let mut response = status.into_response();
+    if let Ok(value) = HeaderValue::from_str(&challenge) {
+        response
+            .headers_mut()
+            .insert(header::WWW_AUTHENTICATE, value);
+    }
+    response
 }
 
 fn bearer_token(headers: &HeaderMap) -> Option<&str> {
@@ -687,12 +770,83 @@ mod tests {
         CheckDetails, CheckResult, Incident, IncidentCause, MonitorState, MonitorType,
     };
     use illuin_storage::{SqliteStorage, Storage};
+    use jsonwebtoken::{
+        encode, get_current_timestamp,
+        jwk::{Jwk, JwkSet, PublicKeyUse},
+        Algorithm, EncodingKey, Header as JwtHeader,
+    };
+    use rsa::{
+        pkcs8::{EncodePrivateKey, LineEnding},
+        PrivateKey,
+    };
+    use std::sync::OnceLock;
     use tower::ServiceExt;
 
     use crate::runtime::MonitorRuntime;
 
     const TOKEN: &str = "mcp-test-token";
     const WRITE_TOKEN: &str = "mcp-write-test-token";
+    const ISSUER: &str = "https://issuer.example.com";
+    const AUDIENCE: &str = "https://illuin.example.com/mcp";
+
+    struct TestIdentity {
+        encoding: EncodingKey,
+        jwks: JwkSet,
+    }
+
+    impl TestIdentity {
+        fn new() -> Self {
+            let private = PrivateKey::new(&mut rand::rng(), 2048).unwrap();
+            let pem = private.to_pkcs8_pem(LineEnding::LF).unwrap();
+            let encoding = EncodingKey::from_rsa_pem(pem.as_bytes()).unwrap();
+            let mut jwk = Jwk::from_encoding_key(&encoding, Algorithm::RS256).unwrap();
+            jwk.common.key_id = Some("test-key".to_string());
+            jwk.common.public_key_use = Some(PublicKeyUse::Signature);
+            let jwks = JwkSet { keys: vec![jwk] };
+            Self { encoding, jwks }
+        }
+    }
+
+    fn identity() -> &'static TestIdentity {
+        static IDENTITY: OnceLock<TestIdentity> = OnceLock::new();
+        IDENTITY.get_or_init(TestIdentity::new)
+    }
+
+    async fn enable_oauth(state: &mut AppState, identity: &TestIdentity) {
+        let oauth = OAuthConfig::new(
+            ISSUER.to_string(),
+            AUDIENCE.to_string(),
+            "https://issuer.example.com/jwks".to_string(),
+            AUDIENCE.to_string(),
+        )
+        .unwrap();
+        oauth.set_jwks(identity.jwks.clone()).await;
+        state.mcp.oauth = Some(oauth);
+    }
+
+    async fn oauth_test_state() -> AppState {
+        let mut state = test_state(Some(TOKEN)).await;
+        enable_oauth(&mut state, identity()).await;
+        state
+    }
+
+    fn jwt_with_claims(identity: &TestIdentity, claims: Value) -> String {
+        let mut header = JwtHeader::new(Algorithm::RS256);
+        header.kid = Some("test-key".to_string());
+        encode(&header, &claims, &identity.encoding).unwrap()
+    }
+
+    fn access_token(identity: &TestIdentity, scope: &str) -> String {
+        jwt_with_claims(
+            identity,
+            json!({
+                "iss": ISSUER,
+                "aud": AUDIENCE,
+                "exp": get_current_timestamp() + 3600,
+                "scope": scope
+            }),
+        )
+    }
 
     async fn test_state(token: Option<&str>) -> AppState {
         let storage = SqliteStorage::new_in_memory().await.unwrap();
@@ -705,6 +859,7 @@ mod tests {
             mcp: McpConfig {
                 token: token.map(str::to_string),
                 write_token: Some(WRITE_TOKEN.to_string()),
+                oauth: None,
                 allowed_hosts: vec!["localhost".to_string()],
                 allowed_origins: Vec::new(),
             },
@@ -774,6 +929,16 @@ mod tests {
         crate::build_router(state).oneshot(request).await.unwrap()
     }
 
+    async fn get(state: AppState, uri: &str) -> Response {
+        let request = Request::builder()
+            .method(Method::GET)
+            .uri(uri)
+            .header(header::HOST, "localhost")
+            .body(Body::empty())
+            .unwrap();
+        crate::build_router(state).oneshot(request).await.unwrap()
+    }
+
     async fn body_text(response: Response) -> String {
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         String::from_utf8(bytes.to_vec()).unwrap()
@@ -797,6 +962,34 @@ mod tests {
                 .unwrap();
         });
         (format!("http://{address}/health"), shutdown_tx, handle)
+    }
+
+    async fn jwks_server(
+        jwks: JwkSet,
+    ) -> (
+        String,
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = axum::Router::new().route(
+            "/jwks",
+            axum::routing::get(move || {
+                let jwks = jwks.clone();
+                async move { axum::Json(jwks) }
+            }),
+        );
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let handle = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    let _ = shutdown_rx.await;
+                })
+                .await
+                .unwrap();
+        });
+        (format!("http://{address}/jwks"), shutdown_tx, handle)
     }
 
     fn monitor_definition(name: &str, url: &str) -> Value {
@@ -1201,5 +1394,307 @@ mod tests {
 
         shutdown_tx.send(()).unwrap();
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn oauth_scopes_are_enforced() {
+        let state = oauth_test_state().await;
+        let read_token = access_token(identity(), "mcp:read");
+        let response = post(
+            state.clone(),
+            tool_call_body(1, "list_monitors", json!({})),
+            Some(&read_token),
+            "localhost",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let response = post(
+            state.clone(),
+            tool_call_body(2, "delete_monitor", json!({})),
+            Some(&read_token),
+            "localhost",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        let write_token = access_token(identity(), "mcp:read mcp:write");
+        let response = post(
+            state.clone(),
+            tool_call_body(
+                3,
+                "create_monitor",
+                monitor_definition("OAuth monitor", "https://example.com"),
+            ),
+            Some(&write_token),
+            "localhost",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = serde_json::from_str(&body_text(response).await).unwrap();
+        assert!(body["result"]["structuredContent"]["id"].is_string());
+    }
+
+    #[tokio::test]
+    async fn oauth_rejects_invalid_tokens() {
+        let state = oauth_test_state().await;
+        let wrong_issuer = jwt_with_claims(
+            identity(),
+            json!({
+                "iss": "https://attacker.example.com",
+                "aud": AUDIENCE,
+                "exp": get_current_timestamp() + 3600,
+                "scope": "mcp:read"
+            }),
+        );
+        let wrong_audience = jwt_with_claims(
+            identity(),
+            json!({
+                "iss": ISSUER,
+                "aud": "https://another-service.example.com",
+                "exp": get_current_timestamp() + 3600,
+                "scope": "mcp:read"
+            }),
+        );
+        let expired = jwt_with_claims(
+            identity(),
+            json!({
+                "iss": ISSUER,
+                "aud": AUDIENCE,
+                "exp": get_current_timestamp() - 3600,
+                "scope": "mcp:read"
+            }),
+        );
+        let mut bad_signature = access_token(identity(), "mcp:read");
+        bad_signature.push('x');
+        let hs256 = encode(
+            &JwtHeader::new(Algorithm::HS256),
+            &json!({
+                "iss": ISSUER,
+                "aud": AUDIENCE,
+                "exp": get_current_timestamp() + 3600,
+                "scope": "mcp:read"
+            }),
+            &EncodingKey::from_secret(b"test-secret").unwrap(),
+        )
+        .unwrap();
+
+        for (index, token) in [
+            wrong_issuer,
+            wrong_audience,
+            expired,
+            bad_signature,
+            hs256,
+            "not-a-jwt".to_string(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let response = post(
+                state.clone(),
+                tool_call_body(index as u64 + 1, "list_monitors", json!({})),
+                Some(&token),
+                "localhost",
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "case {index}");
+        }
+    }
+
+    #[tokio::test]
+    async fn oauth_rejects_id_tokens_and_insufficient_scopes() {
+        let state = oauth_test_state().await;
+        let id_token = jwt_with_claims(
+            identity(),
+            json!({
+                "iss": ISSUER,
+                "aud": AUDIENCE,
+                "exp": get_current_timestamp() + 3600,
+                "scope": "mcp:read",
+                "token_use": "id"
+            }),
+        );
+        let response = post(
+            state.clone(),
+            tool_call_body(1, "list_monitors", json!({})),
+            Some(&id_token),
+            "localhost",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let nonce_token = jwt_with_claims(
+            identity(),
+            json!({
+                "iss": ISSUER,
+                "aud": AUDIENCE,
+                "exp": get_current_timestamp() + 3600,
+                "scope": "mcp:read",
+                "nonce": "id-token-nonce"
+            }),
+        );
+        let response = post(
+            state.clone(),
+            tool_call_body(2, "list_monitors", json!({})),
+            Some(&nonce_token),
+            "localhost",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let unrelated_scope = access_token(identity(), "openid profile");
+        let response = post(
+            state.clone(),
+            tool_call_body(2, "list_monitors", json!({})),
+            Some(&unrelated_scope),
+            "localhost",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(response.headers()[header::WWW_AUTHENTICATE]
+            .to_str()
+            .unwrap()
+            .contains("scope=\"mcp:read\""));
+
+        let scp_token = jwt_with_claims(
+            identity(),
+            json!({
+                "iss": ISSUER,
+                "aud": AUDIENCE,
+                "exp": get_current_timestamp() + 3600,
+                "scp": ["mcp:read"]
+            }),
+        );
+        let response = post(
+            state,
+            tool_call_body(3, "list_monitors", json!({})),
+            Some(&scp_token),
+            "localhost",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn oauth_metadata_challenges_and_static_tokens() {
+        let state = oauth_test_state().await;
+        let response = get(
+            state.clone(),
+            "http://localhost/.well-known/oauth-protected-resource/mcp",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = serde_json::from_str(&body_text(response).await).unwrap();
+        assert_eq!(body["resource"], json!(AUDIENCE));
+        assert_eq!(body["authorization_servers"][0], json!(ISSUER));
+        assert_eq!(body["scopes_supported"], json!(["mcp:read", "mcp:write"]));
+
+        let response = get(
+            state.clone(),
+            "http://localhost/.well-known/oauth-protected-resource",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let response = post(state.clone(), initialize_body(), None, "localhost").await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let challenge = response.headers()[header::WWW_AUTHENTICATE]
+            .to_str()
+            .unwrap();
+        assert!(challenge.contains(
+            "resource_metadata=\"https://illuin.example.com/.well-known/oauth-protected-resource/mcp\""
+        ));
+        assert!(challenge.contains("scope=\"mcp:read\""));
+
+        let response = post(
+            state.clone(),
+            initialize_body(),
+            Some("invalid-token"),
+            "localhost",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert!(response.headers()[header::WWW_AUTHENTICATE]
+            .to_str()
+            .unwrap()
+            .contains("error=\"invalid_token\""));
+
+        let read_token = access_token(identity(), "mcp:read");
+        let response = post(
+            state.clone(),
+            tool_call_body(2, "delete_monitor", json!({})),
+            Some(&read_token),
+            "localhost",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let challenge = response.headers()[header::WWW_AUTHENTICATE]
+            .to_str()
+            .unwrap();
+        assert!(challenge.contains("scope=\"mcp:write\""));
+        assert!(challenge.contains("resource_metadata="));
+
+        let response = post(
+            state,
+            tool_call_body(3, "list_monitors", json!({})),
+            Some(TOKEN),
+            "localhost",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn oauth_fetches_and_caches_jwks() {
+        let (jwks_uri, shutdown_tx, server) = jwks_server(identity().jwks.clone()).await;
+        let mut state = test_state(Some(TOKEN)).await;
+        state.mcp.oauth = Some(
+            OAuthConfig::new(
+                ISSUER.to_string(),
+                AUDIENCE.to_string(),
+                jwks_uri,
+                AUDIENCE.to_string(),
+            )
+            .unwrap(),
+        );
+        let token = access_token(identity(), "mcp:read");
+
+        let response = post(
+            state.clone(),
+            tool_call_body(1, "list_monitors", json!({})),
+            Some(&token),
+            "localhost",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        shutdown_tx.send(()).unwrap();
+        server.await.unwrap();
+        let response = post(
+            state,
+            tool_call_body(2, "list_monitors", json!({})),
+            Some(&token),
+            "localhost",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn oauth_rejects_non_https_configuration() {
+        assert!(OAuthConfig::new(
+            "http://issuer.example.com".to_string(),
+            AUDIENCE.to_string(),
+            "https://issuer.example.com/jwks".to_string(),
+            AUDIENCE.to_string(),
+        )
+        .is_err());
+        assert!(OAuthConfig::new(
+            ISSUER.to_string(),
+            AUDIENCE.to_string(),
+            "http://169.254.169.254/latest/meta-data".to_string(),
+            AUDIENCE.to_string(),
+        )
+        .is_err());
     }
 }
