@@ -4,7 +4,7 @@
 //! and future PostgreSQL support without changing the rest of the codebase.
 
 use async_trait::async_trait;
-use illuin_core::{CheckResult, Incident, Monitor, MonitorState, UptimeSummary};
+use illuin_core::{CheckResult, Incident, LatencySummary, Monitor, MonitorState, UptimeSummary};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,4 +103,10 @@ pub trait Storage: Send + Sync {
         monitor_id: Uuid,
         period_hours: u32,
     ) -> anyhow::Result<UptimeSummary>;
+
+    async fn get_latency_summary(
+        &self,
+        monitor_id: Uuid,
+        period_hours: u32,
+    ) -> anyhow::Result<LatencySummary>;
 }

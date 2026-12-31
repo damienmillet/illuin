@@ -7,8 +7,9 @@ pub mod state_machine;
 
 pub use config::{Config, ConfigError, MonitorEntry, NotificationConfig};
 pub use model::{
-    CheckDetails, CheckResult, DnsRecordType, Incident, IncidentCause, Monitor, MonitorConfig,
-    MonitorState, MonitorType, UptimeSummary,
+    is_supported_latency_period, CheckDetails, CheckResult, DnsRecordType, Incident, IncidentCause,
+    LatencySummary, Monitor, MonitorConfig, MonitorState, MonitorType, UptimeSummary,
+    LATENCY_PERIODS_HOURS,
 };
 pub use scheduler::Scheduler;
 pub use state_machine::{StateMachine, StateTransition};
