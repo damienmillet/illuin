@@ -338,7 +338,7 @@ async fn process_result(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use illuin_core::{MonitorConfig, MonitorType};
+    use illuin_core::{DnsRecordType, MonitorConfig, MonitorType};
     use illuin_storage::SqliteStorage;
 
     fn monitor() -> Monitor {
@@ -546,5 +546,51 @@ mod tests {
             .unwrap()
             .iter()
             .any(|check| check.success));
+    }
+
+    #[tokio::test]
+    async fn dns_runtime_honors_retries_and_recovers() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        storage.migrate().await.unwrap();
+        let storage: Arc<dyn Storage> = Arc::new(storage);
+        let runtime = MonitorRuntime::new(storage.clone());
+        let monitor = Monitor {
+            id: Uuid::new_v4(),
+            name: "DNS runtime".to_string(),
+            monitor_type: MonitorType::Dns,
+            config: MonitorConfig::Dns {
+                host: "timeout.test.".to_string(),
+                record_type: DnsRecordType::A,
+                expected_value: None,
+                resolver: Some("127.0.0.1:9".to_string()),
+            },
+            interval_seconds: 60,
+            timeout_seconds: 1,
+            retries: 2,
+            enabled: true,
+            group: None,
+            tags: Vec::new(),
+        };
+        runtime.create_monitor(monitor.clone()).await.unwrap();
+
+        let first = runtime.run_now(monitor.id).await.unwrap().unwrap();
+        assert!(!first.success);
+        assert!(storage.list_ongoing_incidents().await.unwrap().is_empty());
+
+        let second = runtime.run_now(monitor.id).await.unwrap().unwrap();
+        assert!(!second.success);
+        assert_eq!(storage.list_ongoing_incidents().await.unwrap().len(), 1);
+
+        let mut recovered = monitor.clone();
+        recovered.config = MonitorConfig::Dns {
+            host: "localhost".to_string(),
+            record_type: DnsRecordType::A,
+            expected_value: None,
+            resolver: None,
+        };
+        runtime.update_monitor(recovered).await.unwrap();
+        let result = runtime.run_now(monitor.id).await.unwrap().unwrap();
+        assert!(result.success, "{:?}", result.error);
+        assert!(storage.list_ongoing_incidents().await.unwrap().is_empty());
     }
 }

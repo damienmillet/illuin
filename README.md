@@ -18,6 +18,7 @@ Self-hosted uptime monitor and status pages in Rust. A single static binary, zer
 - **TCP monitoring** — port checks with banner reading
 - **ICMP ping** — multi-packet with loss tolerance
 - **Push/heartbeat monitoring** — inbound cron pings with missed-heartbeat incidents
+- **DNS monitoring** — A, AAAA, CNAME, and TXT resolution with expected-value assertions
 - **SQLite embedded** — WAL mode, zero configuration
 - **REST API** — everything controllable via API
 - **MCP server** — scoped monitoring tools for AI agents over Streamable HTTP
@@ -138,6 +139,15 @@ interval_seconds = 86400
 timeout_seconds = 0
 grace_seconds = 3600
 retries = 1
+
+[[monitors]]
+name = "Service Address"
+type = "dns"
+host = "example.com"
+record_type = "A"
+expected_value = "192.0.2.1"
+interval_seconds = 30
+timeout_seconds = 5
 ```
 
 ### Environment Variables
@@ -156,6 +166,19 @@ retries = 1
 | `ILLUIN_MCP_ALLOWED_HOSTS` | Comma-separated Host values accepted by MCP | `localhost,127.0.0.1,::1` |
 | `ILLUIN_MCP_ALLOWED_ORIGINS` | Comma-separated Origin values accepted by MCP | none |
 | `RUST_LOG` | Log level | `info` |
+
+## DNS Monitors
+
+DNS monitors resolve `A`, `AAAA`, `CNAME`, and `TXT` records through the system resolver or an optional custom resolver. Set `record_type` to one of those four values and `host` to the name to query. `timeout_seconds` and `retries` use the same check and incident lifecycle as the other active monitor types.
+
+`expected_value` is optional. When omitted, any answer of the requested type succeeds. When set, its meaning depends on the record type:
+
+- `A`: exact IPv4 address, for example `192.0.2.1`.
+- `AAAA`: exact IPv6 address, for example `2001:db8::1`.
+- `CNAME`: target hostname, compared case-insensitively and ignoring a trailing dot.
+- `TXT`: exact text formed by concatenating the TXT character strings in order, without DNS presentation quotes.
+
+Set `resolver` to a custom DNS server as an `IP:port` socket address, such as `127.0.0.1:5353` or `[::1]:53`. IPv6 addresses must use brackets when a port is present. If `resolver` is omitted, Illuin uses the operating system resolver configuration. Resolution errors, timeouts, empty answers, and values that do not match produce a failed check with the `dns` incident cause.
 
 ## Push / Heartbeat Monitors
 

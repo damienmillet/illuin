@@ -128,6 +128,7 @@ async fn create_monitor(
         illuin_core::MonitorConfig::Http { .. } => illuin_core::MonitorType::Http,
         illuin_core::MonitorConfig::Tcp { .. } => illuin_core::MonitorType::Tcp,
         illuin_core::MonitorConfig::Icmp { .. } => illuin_core::MonitorType::Icmp,
+        illuin_core::MonitorConfig::Dns { .. } => illuin_core::MonitorType::Dns,
         illuin_core::MonitorConfig::Push { .. } => illuin_core::MonitorType::Push,
     };
 
@@ -518,5 +519,46 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[tokio::test]
+    async fn dns_monitor_rest_crud_uses_the_dns_domain_type() {
+        let (app, _) = test_app().await;
+        let response = send(
+            &app,
+            admin_request(
+                "POST",
+                "/api/monitors",
+                Some(
+                    r#"{"name":"Service address","type":"dns","host":"example.com","record_type":"A","expected_value":"192.0.2.1","resolver":"127.0.0.1:5353","interval_seconds":30,"timeout_seconds":5,"retries":1}"#
+                        .to_string(),
+                ),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let mut created = read_json(response).await;
+        assert_eq!(created["monitor_type"], "dns");
+        assert_eq!(created["config"]["type"], "dns");
+        assert_eq!(created["config"]["record_type"], "A");
+        let id = created["id"].as_str().unwrap().to_string();
+        let monitor_uri = format!("/api/monitors/{id}");
+
+        created["name"] = Value::String("Updated address".to_string());
+        created["config"]["expected_value"] = Value::String("192.0.2.2".to_string());
+        let response = send(
+            &app,
+            admin_request("PUT", &monitor_uri, Some(created.to_string())),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let updated = read_json(response).await;
+        assert_eq!(updated["name"], "Updated address");
+        assert_eq!(updated["config"]["expected_value"], "192.0.2.2");
+
+        let response = send(&app, admin_request("DELETE", &monitor_uri, None)).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let response = send(&app, admin_request("GET", &monitor_uri, None)).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "illuin-checker"
-description = "Checker implementations (HTTP, TCP, ICMP) for Illuin"
+description = "Checker implementations (HTTP, TCP, ICMP, DNS) for Illuin"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,5 +12,9 @@ tokio.workspace = true
 tracing.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
+hickory-resolver = "0.26.4"
 reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
 serde_json.workspace = true
+
+[dev-dependencies]
+uuid.workspace = true

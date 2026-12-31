@@ -60,3 +60,12 @@ interval_seconds = 86400
 timeout_seconds = 0
 grace_seconds = 3600
 retries = 1
+
+[[monitors]]
+name = "Service Address"
+type = "dns"
+host = "example.com"
+record_type = "A"
+expected_value = "192.0.2.1"
+interval_seconds = 30
+timeout_seconds = 5
