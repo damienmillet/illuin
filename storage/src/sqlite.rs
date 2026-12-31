@@ -7,13 +7,14 @@ mod aggregates;
 mod maintenance;
 
 use crate::migrations::MIGRATIONS;
-use crate::trait_def::{PushTokenRecord, Storage};
+use crate::trait_def::{AcknowledgementOutcome, PushTokenRecord, Storage};
 use async_trait::async_trait;
 use illuin_core::{
     CheckDetails, CheckResult, HourlyAggregate, Incident, IncidentCause, LatencySummary,
     MaintenanceState, MaintenanceWindow, Monitor, MonitorConfig, MonitorState, MonitorType,
     RetentionReport, UptimeSummary,
 };
+use rusqlite::OptionalExtension;
 use std::path::Path;
 use std::str::FromStr;
 use tokio_rusqlite::Connection;
@@ -465,17 +466,34 @@ impl Storage for SqliteStorage {
         Ok(())
     }
 
-    async fn acknowledge_incident(&self, id: Uuid) -> anyhow::Result<()> {
-        self.conn
+    async fn acknowledge_incident(&self, id: Uuid) -> anyhow::Result<AcknowledgementOutcome> {
+        let result = self
+            .conn
             .call(move |conn| {
-                conn.execute(
-                    "UPDATE incidents SET acknowledged = 1 WHERE id = ?1",
-                    rusqlite::params![id.to_string()],
-                )?;
-                Ok(())
+                let tx = conn.transaction()?;
+                let resolved_at = tx
+                    .query_row(
+                        "SELECT resolved_at FROM incidents WHERE id = ?1",
+                        rusqlite::params![id.to_string()],
+                        |row| row.get::<_, Option<String>>(0),
+                    )
+                    .optional()?;
+                let outcome = match resolved_at {
+                    None => AcknowledgementOutcome::NotFound,
+                    Some(Some(_)) => AcknowledgementOutcome::Resolved,
+                    Some(None) => {
+                        tx.execute(
+                            "UPDATE incidents SET acknowledged = 1 WHERE id = ?1 AND resolved_at IS NULL AND acknowledged = 0",
+                            rusqlite::params![id.to_string()],
+                        )?;
+                        AcknowledgementOutcome::Acknowledged
+                    }
+                };
+                tx.commit()?;
+                Ok(outcome)
             })
             .await?;
-        Ok(())
+        Ok(result)
     }
 
     async fn increment_notification_count(&self, id: Uuid) -> anyhow::Result<()> {
@@ -586,6 +604,12 @@ fn row_to_check_result(row: &rusqlite::Row) -> rusqlite::Result<CheckResult> {
     })
 }
 
+fn parse_stored_timestamp(value: &str) -> Result<jiff::Timestamp, jiff::Error> {
+    value
+        .parse()
+        .or_else(|_| format!("{}Z", value.replace(' ', "T")).parse())
+}
+
 fn row_to_incident(row: &rusqlite::Row) -> rusqlite::Result<Incident> {
     let id_str: String = row.get(0)?;
     let monitor_id_str: String = row.get(1)?;
@@ -624,10 +648,12 @@ fn row_to_incident(row: &rusqlite::Row) -> rusqlite::Result<Incident> {
         state,
         cause,
         message,
-        started_at: started_at_str
-            .parse::<jiff::Timestamp>()
+        started_at: parse_stored_timestamp(&started_at_str).map_err(serde_err)?,
+        resolved_at: resolved_at_str
+            .as_deref()
+            .map(parse_stored_timestamp)
+            .transpose()
             .map_err(serde_err)?,
-        resolved_at: resolved_at_str.and_then(|s| s.parse::<jiff::Timestamp>().ok()),
         acknowledged: acknowledged != 0,
         notifications_sent: notifications_sent as u32,
     })
@@ -733,6 +759,53 @@ mod tests {
         storage.delete_monitor(monitor.id).await.unwrap();
 
         assert!(storage.get_push_token(monitor.id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn acknowledgement_is_idempotent_and_rejects_resolved_or_unknown_incidents() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        storage.migrate().await.unwrap();
+        let monitor = push_monitor();
+        storage.create_monitor(&monitor).await.unwrap();
+        let ongoing = Incident::new(monitor.id, IncidentCause::Timeout, "Ongoing".to_string());
+        storage.create_incident(&ongoing).await.unwrap();
+
+        assert_eq!(
+            storage.acknowledge_incident(ongoing.id).await.unwrap(),
+            AcknowledgementOutcome::Acknowledged
+        );
+        let acknowledged = storage.get_incident(ongoing.id).await.unwrap().unwrap();
+        assert!(acknowledged.acknowledged);
+        assert!(acknowledged.resolved_at.is_none());
+        assert_eq!(acknowledged.state, MonitorState::Down);
+
+        assert_eq!(
+            storage.acknowledge_incident(ongoing.id).await.unwrap(),
+            AcknowledgementOutcome::Acknowledged
+        );
+        let repeated = storage.get_incident(ongoing.id).await.unwrap().unwrap();
+        assert!(repeated.acknowledged);
+        assert_eq!(repeated.notifications_sent, acknowledged.notifications_sent);
+        assert_eq!(repeated.resolved_at, acknowledged.resolved_at);
+
+        let resolved = Incident::new(monitor.id, IncidentCause::Timeout, "Resolved".to_string());
+        storage.create_incident(&resolved).await.unwrap();
+        storage.resolve_incident(resolved.id).await.unwrap();
+        let before = storage.get_incident(resolved.id).await.unwrap().unwrap();
+        assert!(before.resolved_at.is_some());
+        assert!(!before.acknowledged);
+        assert_eq!(
+            storage.acknowledge_incident(resolved.id).await.unwrap(),
+            AcknowledgementOutcome::Resolved
+        );
+        let after = storage.get_incident(resolved.id).await.unwrap().unwrap();
+        assert!(!after.acknowledged);
+        assert_eq!(after.resolved_at, before.resolved_at);
+
+        assert_eq!(
+            storage.acknowledge_incident(Uuid::new_v4()).await.unwrap(),
+            AcknowledgementOutcome::NotFound
+        );
     }
 
     #[tokio::test]
