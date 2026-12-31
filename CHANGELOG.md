@@ -5,6 +5,20 @@ All notable changes to Illuin will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.7](https://github.com/damienmillet/illuin/compare/v0.1.6...v0.1.7) (2026-12-31)
+
+
+### Features
+
+* add OAuth2 OIDC support for MCP ([#78](https://github.com/damienmillet/illuin/issues/78)) ([93e1fec](https://github.com/damienmillet/illuin/commit/93e1fec2a151cbef53d68cbb4fd4bdc3afb9e6fa)), refs [#72](https://github.com/damienmillet/illuin/issues/72)
+* add read-only MCP server ([#73](https://github.com/damienmillet/illuin/issues/73)) ([5682b1b](https://github.com/damienmillet/illuin/commit/5682b1b1541ab482c48ddfcfc2f8545851dc264e)), refs [#70](https://github.com/damienmillet/illuin/issues/70)
+* add scoped MCP write tools ([#77](https://github.com/damienmillet/illuin/issues/77)) ([6ac76ac](https://github.com/damienmillet/illuin/commit/6ac76ac445c9b899e413235a04f430dca60e3ae3)), refs [#71](https://github.com/damienmillet/illuin/issues/71)
+
+
+### Bug Fixes
+
+* make downloaded upgrade binary executable ([#76](https://github.com/damienmillet/illuin/issues/76)) ([12d1473](https://github.com/damienmillet/illuin/commit/12d1473197cac41be371b75e49fdac0712e88437))
+
 ## [0.1.6](https://github.com/damienmillet/illuin/compare/v0.1.5...v0.1.6) (2026-12-31)
 
 
