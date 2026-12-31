@@ -30,8 +30,7 @@ struct GitHubAsset {
     browser_download_url: String,
 }
 
-const GITHUB_API_LATEST: &str =
-    "https://api.github.com/repos/damienmillet/illuin/releases/latest";
+const GITHUB_API_LATEST: &str = "https://api.github.com/repos/damienmillet/illuin/releases/latest";
 const GITHUB_API_RELEASE: &str = "https://api.github.com/repos/damienmillet/illuin/releases/tags/";
 
 pub async fn run(args: UpgradeArgs) -> anyhow::Result<()> {
@@ -114,9 +113,7 @@ pub async fn run(args: UpgradeArgs) -> anyhow::Result<()> {
             eprintln!("Warning: failed to start service, restoring backup...");
             if backup_binary.exists() {
                 std::fs::copy(&backup_binary, &target_binary)?;
-                let _ = Command::new("systemctl")
-                    .args(["start", "illuin"])
-                    .status();
+                let _ = Command::new("systemctl").args(["start", "illuin"]).status();
             }
             anyhow::bail!("Failed to start service after upgrade");
         }

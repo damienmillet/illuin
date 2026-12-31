@@ -22,4 +22,5 @@ axum = "0.8"
 clap.workspace = true
 tempfile.workspace = true
 reqwest.workspace = true
+serde.workspace = true
 serde_json.workspace = true
