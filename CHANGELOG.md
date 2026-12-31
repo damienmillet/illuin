@@ -5,6 +5,19 @@ All notable changes to Illuin will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.4](https://github.com/damienmillet/illuin/compare/v0.1.3...v0.1.4) (2026-12-31)
+
+
+### Bug Fixes
+
+* rename release binaries before upload ([#60](https://github.com/damienmillet/illuin/issues/60)) ([cd949ff](https://github.com/damienmillet/illuin/commit/cd949ffbe42c5edef714d2a3368f148fafdcc170)), refs [#58](https://github.com/damienmillet/illuin/issues/58)
+
+
+### Documentation
+
+* remove ILLUIN Technology disclaimer from README ([#59](https://github.com/damienmillet/illuin/issues/59)) ([fd33caf](https://github.com/damienmillet/illuin/commit/fd33caf9ef0b3aacb6e0fc10f3163a1025c36f59))
+* translate changelog entries into English ([#56](https://github.com/damienmillet/illuin/issues/56)) ([2e8a112](https://github.com/damienmillet/illuin/commit/2e8a1127e91124ab2782475d8a0ee1fb0cecab7b))
+
 ## [0.1.3](https://github.com/damienmillet/illuin/compare/v0.1.2...v0.1.3) (2026-12-31)
 
 
