@@ -6,7 +6,9 @@ pub mod model;
 pub mod scheduler;
 pub mod state_machine;
 
-pub use config::{Config, ConfigError, MonitorEntry, NotificationConfig, ReminderConfig};
+pub use config::{
+    Config, ConfigError, MonitorEntry, NotificationConfig, ReminderConfig, SmtpTlsMode,
+};
 pub use model::{
     is_supported_latency_period, CheckDetails, CheckResult, DnsRecordType, HourlyAggregate,
     Incident, IncidentCause, LatencySummary, MaintenanceRecurrence, MaintenanceState,

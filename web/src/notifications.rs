@@ -131,7 +131,7 @@ impl NotificationRuntime {
                     }
                     let sent = self
                         .manager
-                        .notify_incident_at(index, monitor, incident)
+                        .notify_reminder_at(index, monitor, incident)
                         .await;
                     record_attempt(
                         storage,
@@ -201,10 +201,21 @@ pub fn notification_channel_keys(configs: &[NotificationConfig]) -> Vec<String> 
         .iter()
         .map(|config| {
             let (kind, target) = match config {
-                NotificationConfig::Webhook { url } => ("webhook", url),
-                NotificationConfig::Discord { webhook_url } => ("discord", webhook_url),
-                NotificationConfig::Slack { webhook_url } => ("slack", webhook_url),
-                NotificationConfig::Ntfy { topic_url } => ("ntfy", topic_url),
+                NotificationConfig::Webhook { url } => ("webhook", url.clone()),
+                NotificationConfig::Discord { webhook_url } => ("discord", webhook_url.clone()),
+                NotificationConfig::Slack { webhook_url } => ("slack", webhook_url.clone()),
+                NotificationConfig::Ntfy { topic_url } => ("ntfy", topic_url.clone()),
+                NotificationConfig::Smtp {
+                    host,
+                    port,
+                    sender,
+                    recipients,
+                    tls,
+                    ..
+                } => (
+                    "smtp",
+                    format!("{host}:{port}:{sender}:{}:{tls:?}", recipients.join(",")),
+                ),
             };
             let base = format!("{kind}:{:x}", Sha256::digest(target.as_bytes()));
             let occurrence = occurrences.entry(base.clone()).or_insert(0);
@@ -298,8 +309,14 @@ pub(crate) mod test_support {
 mod tests {
     use super::*;
     use crate::notifications::test_support::{count, manager, CallLog};
-    use illuin_core::{IncidentCause, MonitorConfig, MonitorState, MonitorType};
+    use illuin_core::{IncidentCause, MonitorConfig, MonitorState, MonitorType, SmtpTlsMode};
+    use illuin_notify::{SmtpNotifier, SmtpNotifierConfig};
     use illuin_storage::SqliteStorage;
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::{TcpListener, TcpStream},
+        task::JoinHandle,
+    };
 
     fn at(second: i64) -> jiff::Timestamp {
         jiff::Timestamp::from_second(1_767_225_600 + second).unwrap()
@@ -462,6 +479,114 @@ mod tests {
         );
     }
 
+    async fn smtp_fixture(
+        expected_connections: usize,
+    ) -> (u16, Arc<tokio::sync::Mutex<Vec<String>>>, JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let messages = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+        let task_messages = messages.clone();
+        let task = tokio::spawn(async move {
+            for _ in 0..expected_connections {
+                let (stream, _) = listener.accept().await.unwrap();
+                handle_smtp_connection(stream, task_messages.clone()).await;
+            }
+        });
+        (port, messages, task)
+    }
+
+    async fn handle_smtp_connection(
+        mut stream: TcpStream,
+        messages: Arc<tokio::sync::Mutex<Vec<String>>>,
+    ) {
+        let (reader, mut writer) = stream.split();
+        let mut lines = BufReader::new(reader).lines();
+        writer.write_all(b"220 localhost ESMTP\r\n").await.unwrap();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            let upper = line.to_ascii_uppercase();
+            if upper.starts_with("EHLO") || upper.starts_with("HELO") {
+                writer
+                    .write_all(b"250-localhost\r\n250 8BITMIME\r\n")
+                    .await
+                    .unwrap();
+            } else if upper == "DATA" {
+                writer.write_all(b"354 Send data\r\n").await.unwrap();
+                let mut data = String::new();
+                while let Some(line) = lines.next_line().await.unwrap() {
+                    if line == "." {
+                        break;
+                    }
+                    data.push_str(&line);
+                    data.push('\n');
+                }
+                messages.lock().await.push(data);
+                writer.write_all(b"250 Accepted\r\n").await.unwrap();
+                break;
+            } else if upper == "QUIT" {
+                writer.write_all(b"221 Bye\r\n").await.unwrap();
+                break;
+            } else {
+                writer.write_all(b"250 OK\r\n").await.unwrap();
+            }
+        }
+    }
+
+    async fn finish_smtp_fixture(
+        mut task: JoinHandle<()>,
+        messages: Arc<tokio::sync::Mutex<Vec<String>>>,
+    ) -> Vec<String> {
+        match tokio::time::timeout(Duration::from_secs(5), &mut task).await {
+            Ok(result) => result.unwrap(),
+            Err(_) => {
+                task.abort();
+                panic!("SMTP fixture timed out");
+            }
+        }
+        messages.lock().await.clone()
+    }
+
+    #[tokio::test]
+    async fn smtp_delivery_uses_persistent_deduplication_across_restarts() {
+        let (port, messages, task) = smtp_fixture(2).await;
+        let config = || SmtpNotifierConfig {
+            host: "127.0.0.1".to_string(),
+            port,
+            sender: "sender@example.com".to_string(),
+            recipients: vec!["recipient@example.com".to_string()],
+            tls: SmtpTlsMode::None,
+        };
+        let runtime = NotificationRuntime::new(
+            NotificationManager::new(vec![Box::new(SmtpNotifier::new(config(), None).unwrap())]),
+            vec!["smtp".to_string()],
+            Duration::from_secs(60),
+            Duration::from_secs(3600),
+        );
+        let (_concrete, storage, monitor, incident) = setup().await;
+
+        runtime
+            .reconcile_incident(&storage, &monitor, &incident, at(0))
+            .await;
+        runtime
+            .reconcile_incident(&storage, &monitor, &incident, at(0))
+            .await;
+
+        let restarted = NotificationRuntime::new(
+            NotificationManager::new(vec![Box::new(SmtpNotifier::new(config(), None).unwrap())]),
+            vec!["smtp".to_string()],
+            Duration::from_secs(60),
+            Duration::from_secs(3600),
+        );
+        restarted.reconcile_all(&storage, at(30)).await.unwrap();
+        restarted.reconcile_all(&storage, at(60)).await.unwrap();
+
+        let messages = finish_smtp_fixture(task, messages).await;
+        assert_eq!(messages.len(), 2);
+        assert!(messages[0].contains("Subject: [Illuin] Notification target is down"));
+        assert!(
+            messages[1].contains("Subject: [Illuin] Reminder: Notification target is still down")
+        );
+    }
+
     #[test]
     fn channel_keys_are_stable_hashed_and_disambiguated() {
         let webhook = NotificationConfig::Webhook {
@@ -481,5 +606,28 @@ mod tests {
         assert_eq!(reordered[0], keys[1]);
         assert_eq!(reordered[1], keys[0]);
         assert_eq!(reordered[2], keys[2]);
+
+        let smtp = NotificationConfig::Smtp {
+            host: "smtp.example.com".to_string(),
+            port: 587,
+            sender: "sender@example.com".to_string(),
+            recipients: vec!["recipient@example.com".to_string()],
+            username_env: "FIRST_USERNAME_ENV".to_string(),
+            password_env: "FIRST_PASSWORD_ENV".to_string(),
+            tls: SmtpTlsMode::StartTls,
+        };
+        let smtp_key = notification_channel_keys(std::slice::from_ref(&smtp));
+        let rotated = NotificationConfig::Smtp {
+            host: "smtp.example.com".to_string(),
+            port: 587,
+            sender: "sender@example.com".to_string(),
+            recipients: vec!["recipient@example.com".to_string()],
+            username_env: "ROTATED_USERNAME_ENV".to_string(),
+            password_env: "ROTATED_PASSWORD_ENV".to_string(),
+            tls: SmtpTlsMode::StartTls,
+        };
+        assert_eq!(smtp_key, notification_channel_keys(&[rotated]));
+        assert!(!smtp_key[0].contains("smtp.example.com"));
+        assert!(!smtp_key[0].contains("USERNAME_ENV"));
     }
 }

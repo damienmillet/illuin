@@ -1,5 +1,9 @@
 //! Notification channels for Illuin.
 
+mod smtp;
+
+pub use smtp::{SmtpNotifier, SmtpNotifierConfig};
+
 use async_trait::async_trait;
 use illuin_core::{Incident, Monitor};
 use serde::Serialize;
@@ -12,6 +16,10 @@ pub trait Notifier: Send + Sync {
 
     /// Send a recovery notification.
     async fn notify_recovery(&self, monitor: &Monitor, incident: &Incident) -> anyhow::Result<()>;
+
+    async fn notify_reminder(&self, monitor: &Monitor, incident: &Incident) -> anyhow::Result<()> {
+        self.notify_incident(monitor, incident).await
+    }
 
     /// Send a test notification to verify the channel works.
     async fn send_test(&self) -> anyhow::Result<()>;
@@ -307,6 +315,18 @@ impl NotificationManager {
     ) -> bool {
         match self.notifiers.get(index) {
             Some(notifier) => notifier.notify_recovery(monitor, incident).await.is_ok(),
+            None => false,
+        }
+    }
+
+    pub async fn notify_reminder_at(
+        &self,
+        index: usize,
+        monitor: &Monitor,
+        incident: &Incident,
+    ) -> bool {
+        match self.notifiers.get(index) {
+            Some(notifier) => notifier.notify_reminder(monitor, incident).await.is_ok(),
             None => false,
         }
     }
