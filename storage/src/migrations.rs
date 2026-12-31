@@ -89,5 +89,30 @@ CREATE INDEX IF NOT EXISTS idx_hourly_aggregates_hour
 ON hourly_aggregates(hour_start);
 "#;
 
+pub const MIGRATION_4: &str = r#"
+CREATE TABLE IF NOT EXISTS maintenance_windows (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    monitor_id TEXT REFERENCES monitors(id) ON DELETE CASCADE,
+    group_name TEXT,
+    start TEXT NOT NULL,
+    end TEXT NOT NULL,
+    recurrence TEXT NOT NULL,
+    timezone TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_maintenance_windows_monitor
+ON maintenance_windows(monitor_id);
+
+CREATE INDEX IF NOT EXISTS idx_maintenance_windows_group
+ON maintenance_windows(group_name);
+
+CREATE TABLE IF NOT EXISTS maintenance_states (
+    monitor_id TEXT PRIMARY KEY REFERENCES monitors(id) ON DELETE CASCADE,
+    window_id TEXT NOT NULL,
+    previous_state TEXT NOT NULL
+);
+"#;
+
 /// All migrations in order.
-pub const MIGRATIONS: &[&str] = &[MIGRATION_1, MIGRATION_2, MIGRATION_3];
+pub const MIGRATIONS: &[&str] = &[MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4];

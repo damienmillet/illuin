@@ -156,6 +156,19 @@ impl StateMachine {
             status.state = MonitorState::Up;
         }
     }
+
+    pub fn restore_state(
+        &mut self,
+        monitor_id: Uuid,
+        state: MonitorState,
+        current_incident_id: Option<Uuid>,
+    ) {
+        let status = self.statuses.entry(monitor_id).or_default();
+        status.state = state;
+        status.consecutive_failures = 0;
+        status.consecutive_successes = 0;
+        status.current_incident_id = current_incident_id;
+    }
 }
 
 impl Default for StateMachine {
@@ -279,6 +292,29 @@ mod tests {
 
         sm.resume(monitor.id);
         assert_eq!(sm.get_state(monitor.id), MonitorState::Up);
+    }
+
+    #[test]
+    fn test_restore_state_preserves_incident_deduplication() {
+        let mut sm = StateMachine::new();
+        let monitor = create_test_monitor(1);
+        let failure = CheckResult::failure(
+            monitor.id,
+            100,
+            "Timeout".to_string(),
+            IncidentCause::Timeout,
+            CheckDetails::default(),
+        );
+        let transition = sm.process_result(&monitor, &failure);
+        let incident_id = transition.create_incident.unwrap().id;
+
+        sm.restore_state(monitor.id, MonitorState::Maintenance, Some(incident_id));
+        sm.restore_state(monitor.id, MonitorState::Down, Some(incident_id));
+        let success = CheckResult::success(monitor.id, 50, CheckDetails::default());
+        let transition = sm.process_result(&monitor, &success);
+
+        assert_eq!(transition.resolve_incident, Some(incident_id));
+        assert!(transition.create_incident.is_none());
     }
 
     #[test]

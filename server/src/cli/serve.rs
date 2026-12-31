@@ -1,9 +1,14 @@
 use anyhow::{anyhow, Context};
 use clap::Args;
-use illuin_core::{Config, MonitorEntry};
+use illuin_core::{Config, MaintenanceWindow, MonitorEntry};
 use illuin_storage::{SqliteStorage, Storage};
-use illuin_web::{build_router, mcp::McpConfig, runtime::MonitorRuntime, AppState};
-use std::{path::Path, sync::Arc};
+use illuin_web::{
+    build_router,
+    mcp::McpConfig,
+    runtime::{validate_maintenance_window, MonitorRuntime},
+    AppState,
+};
+use std::{collections::HashSet, path::Path, sync::Arc};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Args, Debug)]
@@ -58,15 +63,17 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
     storage.migrate().await?;
     tracing::info!("Database migrated");
 
+    let storage: Arc<dyn Storage> = storage;
     if let Some(config) = &config {
         sync_monitors(storage.as_ref(), &config.monitors).await?;
+        sync_maintenance(&storage, &config.maintenance).await?;
         tracing::info!(
             monitors = config.monitors.len(),
-            "Configured monitors synchronized"
+            maintenance_windows = config.maintenance.len(),
+            "Configuration synchronized"
         );
     }
 
-    let storage: Arc<dyn Storage> = storage;
     let runtime = Arc::new(match &config {
         Some(config) => {
             MonitorRuntime::new_with_retention(storage.clone(), config.database.retention_days)
@@ -145,10 +152,10 @@ async fn sync_monitors(storage: &dyn Storage, entries: &[MonitorEntry]) -> anyho
 
     for entry in entries {
         let mut monitor = entry.to_monitor();
-        if let Some(existing_monitor) = existing_monitors
-            .iter()
-            .find(|existing| existing.name == entry.name)
-        {
+        let existing_monitor = existing_monitors.iter().find(|existing| {
+            entry.id == Some(existing.id) || (entry.id.is_none() && existing.name == entry.name)
+        });
+        if let Some(existing_monitor) = existing_monitor {
             monitor.id = existing_monitor.id;
             storage
                 .update_monitor(&monitor)
@@ -159,6 +166,51 @@ async fn sync_monitors(storage: &dyn Storage, entries: &[MonitorEntry]) -> anyho
                 .create_monitor(&monitor)
                 .await
                 .with_context(|| format!("Failed to create configured monitor '{}'", entry.name))?;
+        }
+    }
+
+    Ok(())
+}
+
+async fn sync_maintenance(
+    storage: &Arc<dyn Storage>,
+    entries: &[MaintenanceWindow],
+) -> anyhow::Result<()> {
+    let existing = storage.list_maintenance_windows().await?;
+    let mut configured = Vec::with_capacity(entries.len());
+
+    for entry in entries {
+        let mut window = entry.clone();
+        if window.id.is_nil() {
+            window.id = existing
+                .iter()
+                .find(|candidate| candidate.name == window.name)
+                .map(|candidate| candidate.id)
+                .unwrap_or_else(uuid::Uuid::new_v4);
+        }
+        validate_maintenance_window(storage, &window).await?;
+        if existing.iter().any(|candidate| candidate.id == window.id) {
+            storage
+                .update_maintenance_window(&window)
+                .await
+                .with_context(|| {
+                    format!("Failed to update maintenance window '{}'", window.name)
+                })?;
+        } else {
+            storage
+                .create_maintenance_window(&window)
+                .await
+                .with_context(|| {
+                    format!("Failed to create maintenance window '{}'", window.name)
+                })?;
+        }
+        configured.push(window);
+    }
+
+    let configured_ids: HashSet<uuid::Uuid> = configured.iter().map(|window| window.id).collect();
+    for window in existing {
+        if !configured_ids.contains(&window.id) {
+            storage.delete_maintenance_window(window.id).await?;
         }
     }
 
@@ -194,10 +246,11 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use illuin_core::MonitorConfig;
+    use illuin_core::{MaintenanceRecurrence, MonitorConfig};
 
     fn http_entry(name: &str, url: &str) -> MonitorEntry {
         MonitorEntry {
+            id: None,
             name: name.to_string(),
             config: MonitorConfig::Http {
                 url: url.to_string(),
@@ -295,5 +348,77 @@ mod tests {
             MonitorConfig::Http { url, .. } => assert_eq!(url, "https://example.org"),
             _ => panic!("Expected an HTTP monitor"),
         }
+    }
+
+    #[tokio::test]
+    async fn test_sync_maintenance_supports_crud_and_validates_references() {
+        let storage = Arc::new(SqliteStorage::new_in_memory().await.unwrap());
+        storage.migrate().await.unwrap();
+        let dyn_storage: Arc<dyn Storage> = storage.clone();
+        let monitor_id = uuid::Uuid::new_v4();
+        let mut entry = http_entry("Website", "https://example.com");
+        entry.id = Some(monitor_id);
+        sync_monitors(storage.as_ref(), &[entry]).await.unwrap();
+        assert_eq!(storage.list_monitors().await.unwrap()[0].id, monitor_id);
+
+        let window = MaintenanceWindow {
+            id: uuid::Uuid::new_v4(),
+            name: "Deploy".to_string(),
+            monitor_id: Some(monitor_id),
+            group: None,
+            start: "2026-01-01T00:00:00Z".parse().unwrap(),
+            end: "2026-01-01T01:00:00Z".parse().unwrap(),
+            recurrence: MaintenanceRecurrence::Daily,
+            timezone: "Europe/Paris".to_string(),
+        };
+        sync_maintenance(&dyn_storage, std::slice::from_ref(&window))
+            .await
+            .unwrap();
+        assert_eq!(
+            storage.list_maintenance_windows().await.unwrap(),
+            vec![window.clone()]
+        );
+
+        let mut updated = window.clone();
+        updated.name = "Updated deploy".to_string();
+        updated.recurrence = MaintenanceRecurrence::Weekly;
+        sync_maintenance(&dyn_storage, &[updated.clone()])
+            .await
+            .unwrap();
+        sync_maintenance(&dyn_storage, &[updated.clone()])
+            .await
+            .unwrap();
+        assert_eq!(
+            storage.list_maintenance_windows().await.unwrap(),
+            vec![updated]
+        );
+
+        let anonymous = MaintenanceWindow {
+            id: uuid::Uuid::nil(),
+            name: "Anonymous deploy".to_string(),
+            ..window.clone()
+        };
+        sync_maintenance(&dyn_storage, std::slice::from_ref(&anonymous))
+            .await
+            .unwrap();
+        let created = storage.list_maintenance_windows().await.unwrap();
+        assert_eq!(created.len(), 1);
+        assert!(!created[0].id.is_nil());
+        sync_maintenance(&dyn_storage, &[anonymous]).await.unwrap();
+        assert_eq!(storage.list_maintenance_windows().await.unwrap(), created);
+
+        sync_maintenance(&dyn_storage, &[]).await.unwrap();
+        assert!(storage.list_maintenance_windows().await.unwrap().is_empty());
+
+        let unknown = MaintenanceWindow {
+            monitor_id: Some(uuid::Uuid::new_v4()),
+            ..window
+        };
+        let error = sync_maintenance(&dyn_storage, &[unknown])
+            .await
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("Maintenance window monitor does not exist"));
     }
 }

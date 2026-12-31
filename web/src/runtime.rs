@@ -1,12 +1,12 @@
 use anyhow::anyhow;
 use illuin_checker::create_checker;
 use illuin_core::{
-    CheckDetails, CheckResult, IncidentCause, Monitor, MonitorConfig, MonitorState, Scheduler,
-    StateMachine,
+    CheckDetails, CheckResult, IncidentCause, MaintenanceState, MaintenanceWindow, Monitor,
+    MonitorConfig, MonitorState, Scheduler, StateMachine,
 };
 use illuin_storage::Storage;
 use sha2::{Digest, Sha256};
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 use subtle::ConstantTimeEq;
 use tokio::sync::{mpsc, Mutex};
 use uuid::Uuid;
@@ -18,6 +18,17 @@ pub enum HeartbeatOutcome {
     Disabled,
 }
 
+#[derive(Debug)]
+pub struct MonitorInMaintenance;
+
+impl std::fmt::Display for MonitorInMaintenance {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Monitor is in maintenance")
+    }
+}
+
+impl std::error::Error for MonitorInMaintenance {}
+
 #[derive(Clone)]
 pub struct MonitorRuntime {
     storage: Arc<dyn Storage>,
@@ -26,6 +37,9 @@ pub struct MonitorRuntime {
     retention_days: u32,
     retention_interval: Duration,
     retention_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    maintenance_interval: Duration,
+    maintenance_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    maintenance_lock: Arc<Mutex<()>>,
 }
 
 impl MonitorRuntime {
@@ -34,7 +48,12 @@ impl MonitorRuntime {
     }
 
     pub fn new_with_retention(storage: Arc<dyn Storage>, retention_days: u32) -> Self {
-        Self::build(storage, retention_days, Duration::from_secs(3600))
+        Self::build(
+            storage,
+            retention_days,
+            Duration::from_secs(3600),
+            Duration::from_secs(1),
+        )
     }
 
     #[cfg(test)]
@@ -43,15 +62,35 @@ impl MonitorRuntime {
         retention_days: u32,
         retention_interval: Duration,
     ) -> Self {
-        Self::build(storage, retention_days, retention_interval)
+        Self::build(
+            storage,
+            retention_days,
+            retention_interval,
+            Duration::from_secs(1),
+        )
     }
 
-    fn build(storage: Arc<dyn Storage>, retention_days: u32, retention_interval: Duration) -> Self {
+    #[cfg(test)]
+    fn new_with_maintenance_interval(
+        storage: Arc<dyn Storage>,
+        maintenance_interval: Duration,
+    ) -> Self {
+        Self::build(storage, 90, Duration::from_secs(3600), maintenance_interval)
+    }
+
+    fn build(
+        storage: Arc<dyn Storage>,
+        retention_days: u32,
+        retention_interval: Duration,
+        maintenance_interval: Duration,
+    ) -> Self {
         let (check_tx, mut check_rx) = mpsc::channel::<(Monitor, CheckResult)>(1024);
         let scheduler = Arc::new(Scheduler::new(check_tx));
         let state_machine = Arc::new(Mutex::new(StateMachine::new()));
+        let maintenance_lock = Arc::new(Mutex::new(()));
         let consumer_storage = storage.clone();
         let consumer_state_machine = state_machine.clone();
+        let consumer_maintenance_lock = maintenance_lock.clone();
 
         tokio::spawn(async move {
             while let Some((monitor, result)) = check_rx.recv().await {
@@ -60,6 +99,7 @@ impl MonitorRuntime {
                     &consumer_state_machine,
                     &monitor,
                     &result,
+                    &consumer_maintenance_lock,
                 )
                 .await
                 {
@@ -79,6 +119,9 @@ impl MonitorRuntime {
             retention_days,
             retention_interval,
             retention_task: Arc::new(Mutex::new(None)),
+            maintenance_interval,
+            maintenance_task: Arc::new(Mutex::new(None)),
+            maintenance_lock,
         }
     }
 
@@ -88,6 +131,9 @@ impl MonitorRuntime {
             .enforce_retention(self.retention_days, jiff::Timestamp::now())
             .await?;
         self.start_retention().await;
+        self.reconcile_maintenance_at(jiff::Timestamp::now(), false)
+            .await?;
+        self.start_maintenance().await;
         let monitors = self.storage.list_monitors().await?;
         for monitor in monitors {
             if !monitor.enabled {
@@ -130,8 +176,30 @@ impl MonitorRuntime {
         }));
     }
 
+    async fn start_maintenance(&self) {
+        let mut current_task = self.maintenance_task.lock().await;
+        if current_task.is_some() {
+            return;
+        }
+        let runtime = self.clone();
+        let maintenance_interval = self.maintenance_interval;
+        *current_task = Some(tokio::spawn(async move {
+            let start = tokio::time::Instant::now() + maintenance_interval;
+            let mut interval = tokio::time::interval_at(start, maintenance_interval);
+            loop {
+                interval.tick().await;
+                if let Err(error) = runtime.reconcile_maintenance().await {
+                    tracing::error!(%error, "Failed to reconcile maintenance windows");
+                }
+            }
+        }));
+    }
+
     pub async fn stop(&self) {
         if let Some(task) = self.retention_task.lock().await.take() {
+            task.abort();
+        }
+        if let Some(task) = self.maintenance_task.lock().await.take() {
             task.abort();
         }
         self.scheduler.stop().await;
@@ -139,6 +207,165 @@ impl MonitorRuntime {
 
     pub async fn active_count(&self) -> usize {
         self.scheduler.active_count().await
+    }
+
+    pub async fn create_maintenance_window(
+        &self,
+        mut window: MaintenanceWindow,
+    ) -> anyhow::Result<MaintenanceWindow> {
+        if window.id.is_nil() {
+            window.id = Uuid::new_v4();
+        }
+        validate_maintenance_window(&self.storage, &window).await?;
+        let _guard = self.maintenance_lock.lock().await;
+        self.storage.create_maintenance_window(&window).await?;
+        self.reconcile_maintenance_locked(jiff::Timestamp::now(), true)
+            .await?;
+        Ok(window)
+    }
+
+    pub async fn update_maintenance_window(
+        &self,
+        window: MaintenanceWindow,
+    ) -> anyhow::Result<bool> {
+        validate_maintenance_window(&self.storage, &window).await?;
+        let _guard = self.maintenance_lock.lock().await;
+        if self
+            .storage
+            .get_maintenance_window(window.id)
+            .await?
+            .is_none()
+        {
+            return Ok(false);
+        }
+        self.storage.update_maintenance_window(&window).await?;
+        self.reconcile_maintenance_locked(jiff::Timestamp::now(), true)
+            .await?;
+        Ok(true)
+    }
+
+    pub async fn delete_maintenance_window(&self, id: Uuid) -> anyhow::Result<bool> {
+        let _guard = self.maintenance_lock.lock().await;
+        if self.storage.get_maintenance_window(id).await?.is_none() {
+            return Ok(false);
+        }
+        self.storage.delete_maintenance_window(id).await?;
+        self.reconcile_maintenance_locked(jiff::Timestamp::now(), true)
+            .await?;
+        Ok(true)
+    }
+
+    pub async fn reconcile_maintenance(&self) -> anyhow::Result<()> {
+        self.reconcile_maintenance_at(jiff::Timestamp::now(), true)
+            .await
+    }
+
+    async fn reconcile_maintenance_at(
+        &self,
+        now: jiff::Timestamp,
+        resume_scheduler: bool,
+    ) -> anyhow::Result<()> {
+        let _guard = self.maintenance_lock.lock().await;
+        self.reconcile_maintenance_locked(now, resume_scheduler)
+            .await
+    }
+
+    async fn reconcile_maintenance_locked(
+        &self,
+        now: jiff::Timestamp,
+        resume_scheduler: bool,
+    ) -> anyhow::Result<()> {
+        let windows = self.storage.list_maintenance_windows().await?;
+        let monitors: HashMap<Uuid, Monitor> = self
+            .storage
+            .list_monitors()
+            .await?
+            .into_iter()
+            .map(|monitor| (monitor.id, monitor))
+            .collect();
+        let states: HashMap<Uuid, MaintenanceState> = self
+            .storage
+            .list_maintenance_states()
+            .await?
+            .into_iter()
+            .map(|state| (state.monitor_id, state))
+            .collect();
+        let mut active = HashMap::new();
+
+        for window in windows {
+            if !window.is_active_at(now)? {
+                continue;
+            }
+            for monitor in monitors.values() {
+                let matches = window.monitor_id == Some(monitor.id)
+                    || window
+                        .group
+                        .as_ref()
+                        .is_some_and(|group| monitor.group.as_ref() == Some(group));
+                if matches {
+                    active.entry(monitor.id).or_insert(window.id);
+                }
+            }
+        }
+
+        for (monitor_id, state) in &states {
+            if active.contains_key(monitor_id) {
+                continue;
+            }
+            self.storage
+                .set_monitor_state(*monitor_id, state.previous_state)
+                .await?;
+            self.storage.delete_maintenance_state(*monitor_id).await?;
+            let incident_id = ongoing_incident_id(&self.storage, *monitor_id).await?;
+            self.state_machine.lock().await.restore_state(
+                *monitor_id,
+                state.previous_state,
+                incident_id,
+            );
+            if resume_scheduler && state.previous_state != MonitorState::Maintenance {
+                if let Some(monitor) = monitors.get(monitor_id) {
+                    if monitor.enabled {
+                        self.add_monitor(monitor.clone()).await;
+                    }
+                }
+            }
+        }
+
+        for (monitor_id, window_id) in active {
+            if !monitors.contains_key(&monitor_id) {
+                continue;
+            }
+            let existing_state = states.get(&monitor_id);
+            let current_state = self.storage.get_monitor_state(monitor_id).await?;
+            let in_memory_state = self.state_machine.lock().await.get_state(monitor_id);
+            if existing_state.is_none() {
+                let previous_state = current_state.unwrap_or(MonitorState::Up);
+                self.storage
+                    .create_maintenance_state(&MaintenanceState {
+                        monitor_id,
+                        window_id,
+                        previous_state,
+                    })
+                    .await?;
+            }
+            if existing_state.is_none()
+                || current_state != Some(MonitorState::Maintenance)
+                || in_memory_state != MonitorState::Maintenance
+            {
+                self.storage
+                    .set_monitor_state(monitor_id, MonitorState::Maintenance)
+                    .await?;
+                self.scheduler.remove_monitor(monitor_id).await;
+                let incident_id = ongoing_incident_id(&self.storage, monitor_id).await?;
+                self.state_machine.lock().await.restore_state(
+                    monitor_id,
+                    MonitorState::Maintenance,
+                    incident_id,
+                );
+            }
+        }
+
+        Ok(())
     }
 
     pub async fn create_monitor(&self, monitor: Monitor) -> anyhow::Result<()> {
@@ -159,6 +386,7 @@ impl MonitorRuntime {
         if monitor.enabled {
             self.add_monitor(monitor).await;
         }
+        self.reconcile_maintenance().await?;
         Ok(push_token)
     }
 
@@ -177,13 +405,13 @@ impl MonitorRuntime {
         if monitor.enabled && !matches!(state, Some(MonitorState::Maintenance) | None) {
             self.add_monitor(monitor).await;
         }
-        Ok(())
+        self.reconcile_maintenance().await
     }
 
     pub async fn delete_monitor(&self, id: Uuid) -> anyhow::Result<()> {
         self.storage.delete_monitor(id).await?;
         self.scheduler.remove_monitor(id).await;
-        Ok(())
+        self.reconcile_maintenance().await
     }
 
     pub async fn rotate_push_token(&self, id: Uuid) -> anyhow::Result<Option<String>> {
@@ -201,6 +429,7 @@ impl MonitorRuntime {
         id: Uuid,
         token: &str,
     ) -> anyhow::Result<HeartbeatOutcome> {
+        let _guard = self.maintenance_lock.lock().await;
         let Some(monitor) = self.storage.get_monitor(id).await? else {
             return Ok(HeartbeatOutcome::Unauthorized);
         };
@@ -234,13 +463,24 @@ impl MonitorRuntime {
             cause: None,
             details: CheckDetails::default(),
         };
-        process_result(&self.storage, &self.state_machine, &monitor, &result).await?;
-        Ok(HeartbeatOutcome::Recorded)
+        let recorded =
+            process_result_locked(&self.storage, &self.state_machine, &monitor, &result).await?;
+        Ok(if recorded {
+            HeartbeatOutcome::Recorded
+        } else {
+            HeartbeatOutcome::Disabled
+        })
     }
 
     pub async fn set_monitor_state(&self, id: Uuid, state: MonitorState) -> anyhow::Result<()> {
+        let _guard = self.maintenance_lock.lock().await;
         self.storage.set_monitor_state(id, state).await?;
         self.scheduler.remove_monitor(id).await;
+        let incident_id = ongoing_incident_id(&self.storage, id).await?;
+        self.state_machine
+            .lock()
+            .await
+            .restore_state(id, state, incident_id);
         if state != MonitorState::Maintenance {
             if let Some(monitor) = self.storage.get_monitor(id).await? {
                 if monitor.enabled {
@@ -248,15 +488,32 @@ impl MonitorRuntime {
                 }
             }
         }
-        Ok(())
+        self.reconcile_maintenance_locked(jiff::Timestamp::now(), true)
+            .await
     }
 
     pub async fn run_now(&self, id: Uuid) -> anyhow::Result<Option<CheckResult>> {
         let Some(monitor) = self.storage.get_monitor(id).await? else {
             return Ok(None);
         };
+        if matches!(
+            self.storage.get_monitor_state(id).await?,
+            Some(MonitorState::Maintenance)
+        ) {
+            return Err(MonitorInMaintenance.into());
+        }
         let result = self.execute_check(&monitor).await;
-        process_result(&self.storage, &self.state_machine, &monitor, &result).await?;
+        let recorded = process_result(
+            &self.storage,
+            &self.state_machine,
+            &monitor,
+            &result,
+            &self.maintenance_lock,
+        )
+        .await?;
+        if !recorded {
+            return Err(MonitorInMaintenance.into());
+        }
         Ok(Some(result))
     }
 
@@ -365,12 +622,56 @@ fn validate_monitor(monitor: &Monitor) -> anyhow::Result<()> {
         .map_err(|errors| anyhow!(errors.join(", ")))
 }
 
+pub async fn validate_maintenance_window(
+    storage: &Arc<dyn Storage>,
+    window: &MaintenanceWindow,
+) -> anyhow::Result<()> {
+    window
+        .validate()
+        .map_err(|errors| anyhow!(errors.join(", ")))?;
+    if let Some(monitor_id) = window.monitor_id {
+        if storage.get_monitor(monitor_id).await?.is_none() {
+            return Err(anyhow!("Maintenance window monitor does not exist"));
+        }
+    }
+    Ok(())
+}
+
+async fn ongoing_incident_id(
+    storage: &Arc<dyn Storage>,
+    monitor_id: Uuid,
+) -> anyhow::Result<Option<Uuid>> {
+    Ok(storage
+        .list_ongoing_incidents()
+        .await?
+        .into_iter()
+        .find(|incident| incident.monitor_id == monitor_id)
+        .map(|incident| incident.id))
+}
+
 async fn process_result(
     storage: &Arc<dyn Storage>,
     state_machine: &Arc<Mutex<StateMachine>>,
     monitor: &Monitor,
     result: &CheckResult,
-) -> anyhow::Result<()> {
+    maintenance_lock: &Arc<Mutex<()>>,
+) -> anyhow::Result<bool> {
+    let _guard = maintenance_lock.lock().await;
+    process_result_locked(storage, state_machine, monitor, result).await
+}
+
+async fn process_result_locked(
+    storage: &Arc<dyn Storage>,
+    state_machine: &Arc<Mutex<StateMachine>>,
+    monitor: &Monitor,
+    result: &CheckResult,
+) -> anyhow::Result<bool> {
+    if matches!(
+        storage.get_monitor_state(monitor.id).await?,
+        Some(MonitorState::Maintenance)
+    ) {
+        return Ok(false);
+    }
     storage.record_check(result).await?;
     let transition = state_machine.lock().await.process_result(monitor, result);
 
@@ -385,13 +686,13 @@ async fn process_result(
     if state_changed {
         storage.set_monitor_state(monitor.id, new_state).await?;
     }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use illuin_core::{DnsRecordType, MonitorConfig, MonitorType};
+    use illuin_core::{DnsRecordType, MaintenanceRecurrence, MonitorConfig, MonitorType};
     use illuin_storage::SqliteStorage;
 
     fn monitor() -> Monitor {
@@ -417,6 +718,19 @@ mod tests {
             enabled: true,
             group: None,
             tags: Vec::new(),
+        }
+    }
+
+    fn maintenance_window(start: &str, end: &str) -> MaintenanceWindow {
+        MaintenanceWindow {
+            id: Uuid::new_v4(),
+            name: "Deploy".to_string(),
+            monitor_id: None,
+            group: None,
+            start: start.parse().unwrap(),
+            end: end.parse().unwrap(),
+            recurrence: MaintenanceRecurrence::None,
+            timezone: "UTC".to_string(),
         }
     }
 
@@ -566,9 +880,15 @@ mod tests {
         let result = runtime.execute_push_check(&monitor).await;
         assert!(!result.success);
         assert_eq!(result.cause, Some(IncidentCause::Timeout));
-        process_result(&storage, &runtime.state_machine, &monitor, &result)
-            .await
-            .unwrap();
+        process_result(
+            &storage,
+            &runtime.state_machine,
+            &monitor,
+            &result,
+            &runtime.maintenance_lock,
+        )
+        .await
+        .unwrap();
         assert_eq!(
             storage.get_monitor_state(monitor.id).await.unwrap(),
             Some(MonitorState::Down)
@@ -684,13 +1004,25 @@ mod tests {
             details,
         };
 
-        process_result(&storage, &runtime.state_machine, &monitor, &degraded)
-            .await
-            .unwrap();
+        process_result(
+            &storage,
+            &runtime.state_machine,
+            &monitor,
+            &degraded,
+            &runtime.maintenance_lock,
+        )
+        .await
+        .unwrap();
         assert!(storage.list_ongoing_incidents().await.unwrap().is_empty());
-        process_result(&storage, &runtime.state_machine, &monitor, &degraded)
-            .await
-            .unwrap();
+        process_result(
+            &storage,
+            &runtime.state_machine,
+            &monitor,
+            &degraded,
+            &runtime.maintenance_lock,
+        )
+        .await
+        .unwrap();
         let incidents = storage.list_ongoing_incidents().await.unwrap();
         assert_eq!(incidents.len(), 1);
         assert_eq!(incidents[0].state, MonitorState::Degraded);
@@ -713,12 +1045,24 @@ mod tests {
             IncidentCause::Ssl,
             CheckDetails::default(),
         );
-        process_result(&storage, &runtime.state_machine, &monitor, &failure)
-            .await
-            .unwrap();
-        process_result(&storage, &runtime.state_machine, &monitor, &failure)
-            .await
-            .unwrap();
+        process_result(
+            &storage,
+            &runtime.state_machine,
+            &monitor,
+            &failure,
+            &runtime.maintenance_lock,
+        )
+        .await
+        .unwrap();
+        process_result(
+            &storage,
+            &runtime.state_machine,
+            &monitor,
+            &failure,
+            &runtime.maintenance_lock,
+        )
+        .await
+        .unwrap();
         let incidents = storage.list_ongoing_incidents().await.unwrap();
         assert_eq!(incidents.len(), 1);
         assert_eq!(incidents[0].state, MonitorState::Down);
@@ -729,6 +1073,7 @@ mod tests {
             &runtime.state_machine,
             &monitor,
             &CheckResult::success(monitor.id, 1, CheckDetails::default()),
+            &runtime.maintenance_lock,
         )
         .await
         .unwrap();
@@ -737,6 +1082,201 @@ mod tests {
             Some(MonitorState::Up)
         );
         assert!(storage.list_ongoing_incidents().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn maintenance_suppresses_results_and_restores_incident_state_after_overlaps() {
+        let storage: Arc<dyn Storage> = Arc::new(SqliteStorage::new_in_memory().await.unwrap());
+        storage.migrate().await.unwrap();
+        let runtime = MonitorRuntime::new(storage.clone());
+        let mut monitor = monitor();
+        monitor.retries = 1;
+        runtime.create_monitor(monitor.clone()).await.unwrap();
+        let failure = CheckResult::failure(
+            monitor.id,
+            1,
+            "Timeout".to_string(),
+            IncidentCause::Timeout,
+            CheckDetails::default(),
+        );
+        process_result(
+            &storage,
+            &runtime.state_machine,
+            &monitor,
+            &failure,
+            &runtime.maintenance_lock,
+        )
+        .await
+        .unwrap();
+        let incident_id = storage.list_ongoing_incidents().await.unwrap()[0].id;
+        assert_eq!(
+            storage.get_monitor_state(monitor.id).await.unwrap(),
+            Some(MonitorState::Down)
+        );
+
+        let first = MaintenanceWindow {
+            monitor_id: Some(monitor.id),
+            ..maintenance_window("2026-01-01T00:00:00Z", "2026-01-01T01:00:00Z")
+        };
+        let second = MaintenanceWindow {
+            monitor_id: Some(monitor.id),
+            ..maintenance_window("2026-01-01T00:30:00Z", "2026-01-01T02:00:00Z")
+        };
+        storage.create_maintenance_window(&first).await.unwrap();
+        storage.create_maintenance_window(&second).await.unwrap();
+
+        runtime
+            .reconcile_maintenance_at("2026-01-01T00:15:00Z".parse().unwrap(), true)
+            .await
+            .unwrap();
+        assert_eq!(
+            storage.get_monitor_state(monitor.id).await.unwrap(),
+            Some(MonitorState::Maintenance)
+        );
+        assert_eq!(runtime.active_count().await, 0);
+        assert_eq!(
+            storage.list_maintenance_states().await.unwrap()[0].previous_state,
+            MonitorState::Down
+        );
+
+        process_result(
+            &storage,
+            &runtime.state_machine,
+            &monitor,
+            &failure,
+            &runtime.maintenance_lock,
+        )
+        .await
+        .unwrap();
+        assert_eq!(storage.get_checks(monitor.id, 10).await.unwrap().len(), 1);
+        assert_eq!(storage.list_ongoing_incidents().await.unwrap().len(), 1);
+        let error = runtime.run_now(monitor.id).await.unwrap_err();
+        assert!(error.downcast_ref::<MonitorInMaintenance>().is_some());
+
+        storage.delete_maintenance_window(first.id).await.unwrap();
+        runtime
+            .reconcile_maintenance_at("2026-01-01T01:30:00Z".parse().unwrap(), true)
+            .await
+            .unwrap();
+        assert_eq!(
+            storage.get_monitor_state(monitor.id).await.unwrap(),
+            Some(MonitorState::Maintenance)
+        );
+        assert_eq!(storage.list_maintenance_states().await.unwrap().len(), 1);
+
+        runtime
+            .reconcile_maintenance_at("2026-01-01T02:00:00Z".parse().unwrap(), true)
+            .await
+            .unwrap();
+        assert_eq!(
+            storage.get_monitor_state(monitor.id).await.unwrap(),
+            Some(MonitorState::Down)
+        );
+        assert_eq!(runtime.active_count().await, 1);
+        assert!(storage.list_maintenance_states().await.unwrap().is_empty());
+
+        process_result(
+            &storage,
+            &runtime.state_machine,
+            &monitor,
+            &CheckResult::success(monitor.id, 1, CheckDetails::default()),
+            &runtime.maintenance_lock,
+        )
+        .await
+        .unwrap();
+        assert!(storage.list_ongoing_incidents().await.unwrap().is_empty());
+        assert_eq!(
+            storage
+                .get_incident(incident_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            MonitorState::Up
+        );
+        assert_eq!(storage.list_incidents(monitor.id).await.unwrap().len(), 1);
+        runtime.stop().await;
+    }
+
+    #[tokio::test]
+    async fn group_maintenance_survives_restart_and_ends_automatically() {
+        let storage = Arc::new(SqliteStorage::new_in_memory().await.unwrap());
+        storage.migrate().await.unwrap();
+        let mut monitor = monitor();
+        monitor.group = Some("web".to_string());
+        storage.create_monitor(&monitor).await.unwrap();
+        storage
+            .set_monitor_state(monitor.id, MonitorState::Degraded)
+            .await
+            .unwrap();
+        let start = jiff::Timestamp::now()
+            .checked_sub(Duration::from_secs(1))
+            .unwrap();
+        let end = jiff::Timestamp::now()
+            .checked_add(Duration::from_secs(2))
+            .unwrap();
+        let window = MaintenanceWindow {
+            group: Some("web".to_string()),
+            start,
+            end,
+            ..maintenance_window("2026-01-01T00:00:00Z", "2026-01-01T01:00:00Z")
+        };
+        storage.create_maintenance_window(&window).await.unwrap();
+        let dyn_storage: Arc<dyn Storage> = storage.clone();
+
+        let runtime = MonitorRuntime::new_with_maintenance_interval(
+            dyn_storage.clone(),
+            Duration::from_millis(10),
+        );
+        runtime.start().await.unwrap();
+        assert_eq!(
+            storage.get_monitor_state(monitor.id).await.unwrap(),
+            Some(MonitorState::Maintenance)
+        );
+        assert_eq!(runtime.active_count().await, 0);
+        runtime.stop().await;
+
+        let restarted =
+            MonitorRuntime::new_with_maintenance_interval(dyn_storage, Duration::from_millis(10));
+        restarted.start().await.unwrap();
+        assert_eq!(
+            storage.get_monitor_state(monitor.id).await.unwrap(),
+            Some(MonitorState::Maintenance)
+        );
+        assert_eq!(storage.list_maintenance_states().await.unwrap().len(), 1);
+
+        let mut restored = false;
+        for _ in 0..500 {
+            if storage.get_monitor_state(monitor.id).await.unwrap() == Some(MonitorState::Degraded)
+            {
+                restored = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(restored);
+        assert_eq!(restarted.active_count().await, 1);
+        assert!(storage.list_maintenance_states().await.unwrap().is_empty());
+        assert!(storage.list_incidents(monitor.id).await.unwrap().is_empty());
+        restarted.stop().await;
+    }
+
+    #[tokio::test]
+    async fn maintenance_window_reference_validation_rejects_unknown_monitors() {
+        let storage = Arc::new(SqliteStorage::new_in_memory().await.unwrap());
+        storage.migrate().await.unwrap();
+        let dyn_storage: Arc<dyn Storage> = storage.clone();
+        let runtime = MonitorRuntime::new(dyn_storage);
+        let window = MaintenanceWindow {
+            monitor_id: Some(Uuid::new_v4()),
+            ..maintenance_window("2026-01-01T00:00:00Z", "2026-01-01T01:00:00Z")
+        };
+
+        let error = runtime.create_maintenance_window(window).await.unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("Maintenance window monitor does not exist"));
+        assert!(storage.list_maintenance_windows().await.unwrap().is_empty());
     }
 
     #[tokio::test]

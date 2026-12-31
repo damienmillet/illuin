@@ -5,8 +5,8 @@
 
 use async_trait::async_trait;
 use illuin_core::{
-    CheckResult, HourlyAggregate, Incident, LatencySummary, Monitor, MonitorState, RetentionReport,
-    UptimeSummary,
+    CheckResult, HourlyAggregate, Incident, LatencySummary, MaintenanceState, MaintenanceWindow,
+    Monitor, MonitorState, RetentionReport, UptimeSummary,
 };
 use uuid::Uuid;
 
@@ -63,6 +63,22 @@ pub trait Storage: Send + Sync {
         monitor_id: Uuid,
         timestamp: jiff::Timestamp,
     ) -> anyhow::Result<()>;
+
+    async fn create_maintenance_window(&self, window: &MaintenanceWindow) -> anyhow::Result<()>;
+
+    async fn get_maintenance_window(&self, id: Uuid) -> anyhow::Result<Option<MaintenanceWindow>>;
+
+    async fn list_maintenance_windows(&self) -> anyhow::Result<Vec<MaintenanceWindow>>;
+
+    async fn update_maintenance_window(&self, window: &MaintenanceWindow) -> anyhow::Result<()>;
+
+    async fn delete_maintenance_window(&self, id: Uuid) -> anyhow::Result<()>;
+
+    async fn create_maintenance_state(&self, state: &MaintenanceState) -> anyhow::Result<()>;
+
+    async fn list_maintenance_states(&self) -> anyhow::Result<Vec<MaintenanceState>>;
+
+    async fn delete_maintenance_state(&self, monitor_id: Uuid) -> anyhow::Result<()>;
 
     // --- Check results ---
 

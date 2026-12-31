@@ -25,7 +25,7 @@ tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
 anyhow = "1"
 async-trait = "0.1"
 uuid = { version = "1", features = ["v4", "serde"] }
-jiff = { version = "0.2", features = ["serde"] }
+jiff = { version = "0.2", default-features = false, features = ["std", "serde", "tz-fat", "tzdb-bundle-always"] }
 clap = { version = "4", features = ["derive"] }
 tempfile = "3"
 reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }

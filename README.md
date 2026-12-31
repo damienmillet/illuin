@@ -26,6 +26,7 @@ Self-hosted uptime monitor and status pages in Rust. A single static binary, zer
 - **Dashboard** — server-rendered UI with HTMX, dark mode
 - **Notifications** — webhook, Discord, Slack, ntfy
 - **Anti-false-positives** — retry thresholds, deduplicated alerts
+- **Scheduled maintenance** — one-time, daily, and weekly windows with IANA timezones
 
 ## Quick Start
 
@@ -89,7 +90,7 @@ Configuration is done via TOML file or environment variables.
 
 Illuin reads environment variables from the process environment only: `.env` files are **not** loaded automatically. When running as a systemd service, place them in `/etc/illuin/illuin.env` (loaded by the service via `EnvironmentFile`, see [Installation](#installation)).
 
-At startup, Illuin loads `illuin.toml` (or the file passed with `--config`). Configured monitors are created or updated by name without changing their IDs; monitors created through the API are left untouched. A missing config file is allowed, but an invalid one prevents startup.
+At startup, Illuin loads `illuin.toml` (or the file passed with `--config`). Configured monitors are created or updated by explicit `id` when provided, otherwise by name without changing their IDs; monitors created through the API are left untouched. Maintenance windows are declarative: entries are created or updated by `id`, or by unique name when `id` is omitted, and windows absent from the file are deleted, including windows created through the API. A missing config file is allowed and leaves API-created windows untouched, but an invalid one prevents startup.
 
 When the same setting is defined in several places, precedence is: CLI flag, environment variable, TOML file, then built-in default.
 
@@ -105,6 +106,7 @@ path = "illuin.db"
 retention_days = 90
 
 [[monitors]]
+id = "7d3f2f52-38f4-4f0f-8f38-3f34f52f38ab"
 name = "Website"
 type = "http"
 url = "https://example.com"
@@ -125,6 +127,7 @@ name = "Database"
 type = "tcp"
 host = "db.example.com"
 port = 5432
+group = "infra"
 
 [[monitors]]
 name = "Server Ping"
@@ -158,6 +161,22 @@ port = 443
 warning_days = 21
 interval_seconds = 3600
 timeout_seconds = 10
+
+[[maintenance]]
+name = "Nightly website deploy"
+monitor_id = "7d3f2f52-38f4-4f0f-8f38-3f34f52f38ab"
+start = "2026-01-01T01:00:00Z"
+end = "2026-01-01T02:00:00Z"
+recurrence = "daily"
+timezone = "Europe/Paris"
+
+[[maintenance]]
+name = "Saturday infrastructure work"
+group = "infra"
+start = "2026-01-03T23:00:00Z"
+end = "2026-01-04T01:00:00Z"
+recurrence = "weekly"
+timezone = "Europe/Paris"
 ```
 
 ### Environment Variables
@@ -176,6 +195,40 @@ timeout_seconds = 10
 | `ILLUIN_MCP_ALLOWED_HOSTS` | Comma-separated Host values accepted by MCP | `localhost,127.0.0.1,::1` |
 | `ILLUIN_MCP_ALLOWED_ORIGINS` | Comma-separated Origin values accepted by MCP | none |
 | `RUST_LOG` | Log level | `info` |
+
+## Maintenance Windows
+
+Maintenance windows pause checks without deleting check or incident history. Each window has a `name`, exactly one target (`monitor_id` or `group`), RFC 3339 UTC `start` and `end` instants, an IANA `timezone`, and one recurrence value:
+
+- `none` (default): a single window compared directly as UTC instants.
+- `daily`: repeats at the same local wall-clock time every day. The initial duration must not exceed 24 hours.
+- `weekly`: repeats on the initial local weekday at the same local wall-clock time. The initial duration must not exceed 7 days.
+
+The start boundary is inclusive and the end boundary is exclusive. Recurrences never generate occurrences before the initial window. For recurring windows, Illuin derives local start and end wall-clock values from the initial UTC instants, then resolves those values in the retained IANA timezone for every occurrence. Consequently, the absolute duration can change across a UTC offset transition, and windows spanning local midnight are supported. Timezone data is bundled in the binary; host timezone files are not required.
+
+DST ambiguity follows jiff's deterministic `Compatible` policy: a local time in a spring-forward gap moves forward by the gap (for example, `02:30` becomes `03:30`), and a repeated fall-back time selects its first occurrence. If that resolution makes an occurrence's end earlier than or equal to its start, that occurrence is skipped.
+
+Illuin reconciles windows at startup and every second. Entering maintenance saves the monitor's previous operational state, removes scheduled checks, and discards late or manual results before they can create checks, incidents, or result-driven notifications. Overlapping windows share one saved state; only the end of the last active window restores it. `Up`, `Down`, `Degraded`, and an existing manual `Maintenance` state are restored as saved, and scheduling resumes only when appropriate. Existing incidents remain intact and are not resolved or duplicated by the transition. An active scheduled window takes precedence over a manual resume. Manual REST checks and push heartbeats during maintenance return `409`.
+
+TOML synchronization is declarative and runs before the runtime starts. Removing an entry deletes its window on the next startup. When `id` is omitted, the unique window name preserves its identity across restarts. REST mutations reconcile immediately. Boundary processing has one-second granularity, and multi-instance leader election is not provided.
+
+Create a window through REST (the server generates an omitted `id`):
+
+```bash
+curl -X POST http://localhost:8080/api/maintenance \
+  -H "Authorization: Bearer <admin-token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "Nightly deploy",
+    "monitor_id": "<monitor-id>",
+    "start": "2026-01-01T01:00:00Z",
+    "end": "2026-01-01T02:00:00Z",
+    "recurrence": "daily",
+    "timezone": "Europe/Paris"
+  }'
+```
+
+List windows with `GET /api/maintenance`; the response is `{"windows":[...]}`. Get one with `GET /api/maintenance/{id}`, replace it with a full JSON object using `PUT /api/maintenance/{id}` (the body `id` must match the path), and delete it with `DELETE /api/maintenance/{id}`. Domain validation failures for ranges, targets, references, recurrence durations, or timezones return `400`; malformed JSON, including unknown recurrence values, returns `422`; unknown window IDs return `404`.
 
 ## HTTP Check Timings
 
@@ -295,6 +348,16 @@ Unknown routes return `404 Not Found`: a JSON body `{"error": "not found", "path
 | `POST` | `/api/monitors/{id}/push-token` | Rotate a push monitor token and return the new raw token once |
 | `POST` | `/api/push/{id}` | Record a heartbeat using the dedicated push bearer token |
 
+### Maintenance
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/api/maintenance` | List maintenance windows |
+| `POST` | `/api/maintenance` | Create a maintenance window |
+| `GET` | `/api/maintenance/{id}` | Get a maintenance window |
+| `PUT` | `/api/maintenance/{id}` | Replace a maintenance window |
+| `DELETE` | `/api/maintenance/{id}` | Delete a maintenance window and restore affected monitors if needed |
+
 ### Status
 
 | Method | Endpoint | Description |
@@ -332,7 +395,7 @@ Write tools available with `ILLUIN_MCP_WRITE_TOKEN`:
 - `resume_monitor`
 - `run_check`
 
-MCP responses redact basic-auth credentials, custom headers, URL credentials, and matching secret values. Manual checks executed through MCP or REST use the same runtime and persist their results before responding.
+MCP responses redact basic-auth credentials, custom headers, URL credentials, and matching secret values. Manual checks executed through MCP or REST outside maintenance use the same runtime and persist their results before responding. During maintenance, REST returns `409` and MCP returns a tool error without executing or persisting a check.
 
 ### OAuth2/OIDC
 

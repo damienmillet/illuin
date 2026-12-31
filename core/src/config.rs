@@ -1,6 +1,6 @@
 //! Configuration parsing and validation.
 
-use crate::model::{Monitor, MonitorConfig, MonitorType};
+use crate::model::{MaintenanceWindow, Monitor, MonitorConfig, MonitorType};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -13,6 +13,8 @@ pub struct Config {
     pub database: DatabaseConfig,
     #[serde(default)]
     pub monitors: Vec<MonitorEntry>,
+    #[serde(default)]
+    pub maintenance: Vec<MaintenanceWindow>,
     #[serde(default)]
     pub notifications: Vec<NotificationConfig>,
 }
@@ -73,6 +75,8 @@ fn default_retention_days() -> u32 {
 /// A monitor entry in the configuration file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MonitorEntry {
+    #[serde(default)]
+    pub id: Option<uuid::Uuid>,
     pub name: String,
     #[serde(flatten)]
     pub config: MonitorConfig,
@@ -115,7 +119,7 @@ impl MonitorEntry {
             MonitorConfig::Push { .. } => MonitorType::Push,
         };
         Monitor {
-            id: uuid::Uuid::new_v4(),
+            id: self.id.unwrap_or_else(uuid::Uuid::new_v4),
             name: self.name.clone(),
             monitor_type,
             config: self.config.clone(),
@@ -236,7 +240,60 @@ impl Config {
                 });
             }
 
+            if let Some(id) = entry.id {
+                if self
+                    .monitors
+                    .iter()
+                    .filter(|monitor| monitor.id == Some(id))
+                    .count()
+                    > 1
+                {
+                    errors.push(ConfigError {
+                        message: format!("Duplicate monitor id: '{id}'"),
+                        line: None,
+                    });
+                }
+            }
+
             let _ = i;
+        }
+
+        for window in &self.maintenance {
+            if let Err(window_errors) = window.validate() {
+                for error in window_errors {
+                    errors.push(ConfigError {
+                        message: format!("Maintenance window '{}': {}", window.name, error),
+                        line: None,
+                    });
+                }
+            }
+
+            if self
+                .maintenance
+                .iter()
+                .filter(|candidate| candidate.name == window.name)
+                .count()
+                > 1
+            {
+                errors.push(ConfigError {
+                    message: format!("Duplicate maintenance window name: '{}'", window.name),
+                    line: None,
+                });
+            }
+
+            if !window.id.is_nil()
+                && self
+                    .maintenance
+                    .iter()
+                    .filter(|candidate| candidate.id == window.id)
+                    .count()
+                    > 1
+            {
+                errors.push(ConfigError {
+                    message: format!("Duplicate maintenance window id: '{}'", window.id),
+                    line: None,
+                });
+            }
         }
 
         if errors.is_empty() {
@@ -348,6 +405,7 @@ retention_days = 0
     #[test]
     fn test_monitor_entry_to_monitor() {
         let entry = MonitorEntry {
+            id: None,
             name: "Test".to_string(),
             config: MonitorConfig::Http {
                 url: "https://example.com".to_string(),
@@ -465,5 +523,55 @@ timeout_seconds = 10
             }
             _ => panic!("Expected Tls config"),
         }
+    }
+
+    #[test]
+    fn test_parse_maintenance_window_with_stable_monitor_id() {
+        let config = Config::parse(
+            r#"
+[[monitors]]
+id = "7d3f2f52-38f4-4f0f-8f38-3f34f52f38ab"
+name = "Website"
+type = "http"
+url = "https://example.com"
+
+[[maintenance]]
+id = "fc4a5f34-64f2-4f3f-9f3f-2f3f52f38ab1"
+name = "Nightly deploy"
+monitor_id = "7d3f2f52-38f4-4f0f-8f38-3f34f52f38ab"
+start = "2024-01-01T02:00:00Z"
+end = "2024-01-01T03:00:00Z"
+recurrence = "daily"
+timezone = "Europe/Paris"
+"#,
+        )
+        .expect("Maintenance config should parse");
+
+        assert_eq!(config.maintenance.len(), 1);
+        assert_eq!(
+            config.monitors[0].to_monitor().id,
+            config.maintenance[0].monitor_id.unwrap()
+        );
+        assert_eq!(config.maintenance[0].recurrence.as_str(), "daily");
+        assert_eq!(config.maintenance[0].timezone, "Europe/Paris");
+    }
+
+    #[test]
+    fn test_validate_invalid_maintenance_window() {
+        let result = Config::parse(
+            r#"
+[[maintenance]]
+name = "Invalid"
+start = "2024-01-01T03:00:00Z"
+end = "2024-01-01T02:00:00Z"
+timezone = "UTC"
+"#,
+        );
+
+        assert!(result.is_err());
+        assert!(result
+            .unwrap_err()
+            .iter()
+            .any(|error| error.message.contains("must target a monitor or a group")));
     }
 }

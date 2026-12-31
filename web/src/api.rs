@@ -1,6 +1,9 @@
 //! REST API endpoints.
 
-use crate::{runtime::HeartbeatOutcome, AppState};
+use crate::{
+    runtime::{validate_maintenance_window, HeartbeatOutcome, MonitorInMaintenance},
+    AppState,
+};
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
@@ -8,7 +11,9 @@ use axum::{
     routing::{get, post},
     Router,
 };
-use illuin_core::{is_supported_latency_period, LatencySummary, Monitor, MonitorState};
+use illuin_core::{
+    is_supported_latency_period, LatencySummary, MaintenanceWindow, Monitor, MonitorState,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -26,6 +31,16 @@ pub fn routes(state: AppState) -> Router {
         .route("/api/monitors/{id}/latency", get(get_latency_summary))
         .route("/api/monitors/{id}/push-token", post(rotate_push_token))
         .route("/api/push/{id}", post(record_heartbeat))
+        .route(
+            "/api/maintenance",
+            get(list_maintenance_windows).post(create_maintenance_window),
+        )
+        .route(
+            "/api/maintenance/{id}",
+            get(get_maintenance_window)
+                .put(update_maintenance_window)
+                .delete(delete_maintenance_window),
+        )
         .route("/api/incidents", get(list_incidents))
         .route("/api/status", get(global_status))
         .with_state(state)
@@ -277,6 +292,9 @@ async fn run_check(
     match state.runtime.run_now(id).await {
         Ok(Some(result)) => Ok((StatusCode::OK, Json(result))),
         Ok(None) => Err(StatusCode::NOT_FOUND),
+        Err(error) if error.downcast_ref::<MonitorInMaintenance>().is_some() => {
+            Err(StatusCode::CONFLICT)
+        }
         Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
     }
 }
@@ -313,6 +331,103 @@ async fn record_heartbeat(
         Ok(HeartbeatOutcome::Disabled) => StatusCode::CONFLICT,
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
+}
+
+#[derive(Serialize)]
+struct MaintenanceListResponse {
+    windows: Vec<MaintenanceWindow>,
+}
+
+async fn list_maintenance_windows(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<MaintenanceListResponse>, StatusCode> {
+    verify_token(&headers, &state)?;
+    let windows = state
+        .storage
+        .list_maintenance_windows()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(MaintenanceListResponse { windows }))
+}
+
+async fn get_maintenance_window(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<MaintenanceWindow>, StatusCode> {
+    verify_token(&headers, &state)?;
+    let window = state
+        .storage
+        .get_maintenance_window(id)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(Json(window))
+}
+
+async fn create_maintenance_window(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(window): Json<MaintenanceWindow>,
+) -> Result<(StatusCode, Json<MaintenanceWindow>), StatusCode> {
+    verify_token(&headers, &state)?;
+    validate_maintenance_window(&state.storage, &window)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "Maintenance window validation failed");
+            StatusCode::BAD_REQUEST
+        })?;
+    let window = state
+        .runtime
+        .create_maintenance_window(window)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok((StatusCode::CREATED, Json(window)))
+}
+
+async fn update_maintenance_window(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(window): Json<MaintenanceWindow>,
+) -> Result<Json<MaintenanceWindow>, StatusCode> {
+    verify_token(&headers, &state)?;
+    if window.id != id {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    validate_maintenance_window(&state.storage, &window)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "Maintenance window validation failed");
+            StatusCode::BAD_REQUEST
+        })?;
+    let updated = state
+        .runtime
+        .update_maintenance_window(window.clone())
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if !updated {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(Json(window))
+}
+
+async fn delete_maintenance_window(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, StatusCode> {
+    verify_token(&headers, &state)?;
+    let deleted = state
+        .runtime
+        .delete_maintenance_window(id)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if !deleted {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Serialize)]
@@ -556,6 +671,158 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[tokio::test]
+    async fn maintenance_rest_crud_validates_and_reconciles_runtime() {
+        let (app, storage) = test_app().await;
+        let response = send(
+            &app,
+            admin_request(
+                "POST",
+                "/api/monitors",
+                Some(
+                    r#"{"name":"Maintenance target","type":"http","url":"http://127.0.0.1:9","interval_seconds":60,"timeout_seconds":5,"retries":1}"#
+                        .to_string(),
+                ),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let monitor = read_json(response).await;
+        let monitor_id = monitor["id"].as_str().unwrap();
+
+        let invalid = serde_json::json!({
+            "name": "Invalid target",
+            "monitor_id": monitor_id,
+            "group": "web",
+            "start": "2000-01-01T00:00:00Z",
+            "end": "2099-01-01T00:00:00Z",
+            "recurrence": "none",
+            "timezone": "UTC"
+        });
+        let response = send(
+            &app,
+            admin_request("POST", "/api/maintenance", Some(invalid.to_string())),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        let unknown = serde_json::json!({
+            "name": "Unknown target",
+            "monitor_id": Uuid::new_v4(),
+            "start": "2000-01-01T00:00:00Z",
+            "end": "2099-01-01T00:00:00Z",
+            "recurrence": "none",
+            "timezone": "UTC"
+        });
+        let response = send(
+            &app,
+            admin_request("POST", "/api/maintenance", Some(unknown.to_string())),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        let valid = serde_json::json!({
+            "name": "Deploy",
+            "monitor_id": monitor_id,
+            "start": "2000-01-01T00:00:00Z",
+            "end": "2099-01-01T00:00:00Z",
+            "recurrence": "none",
+            "timezone": "UTC"
+        });
+        let response = send(
+            &app,
+            admin_request("POST", "/api/maintenance", Some(valid.to_string())),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let mut created = read_json(response).await;
+        let window_id = created["id"].as_str().unwrap().to_string();
+        let window_uri = format!("/api/maintenance/{window_id}");
+        assert_eq!(
+            storage
+                .get_monitor_state(monitor_id.parse().unwrap())
+                .await
+                .unwrap(),
+            Some(MonitorState::Maintenance)
+        );
+
+        let response = send(&app, admin_request("GET", "/api/maintenance", None)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let listed = read_json(response).await;
+        assert_eq!(listed["windows"].as_array().unwrap().len(), 1);
+        let response = send(&app, admin_request("GET", &window_uri, None)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let response = send(
+            &app,
+            admin_request("POST", &format!("/api/monitors/{monitor_id}/check"), None),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert!(storage
+            .get_checks(monitor_id.parse().unwrap(), 10)
+            .await
+            .unwrap()
+            .is_empty());
+        let response = send(
+            &app,
+            admin_request("POST", &format!("/api/monitors/{monitor_id}/resume"), None),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            storage
+                .get_monitor_state(monitor_id.parse().unwrap())
+                .await
+                .unwrap(),
+            Some(MonitorState::Maintenance)
+        );
+
+        created["name"] = Value::String("Recurring deploy".to_string());
+        created["start"] = Value::String("2024-01-01T00:00:00Z".to_string());
+        created["end"] = Value::String("2024-01-01T01:00:00Z".to_string());
+        created["recurrence"] = Value::String("daily".to_string());
+        created["timezone"] = Value::String("Europe/Paris".to_string());
+        let response = send(
+            &app,
+            admin_request("PUT", &window_uri, Some(created.to_string())),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(read_json(response).await["recurrence"], "daily");
+
+        created["start"] = Value::String("2000-01-01T00:00:00Z".to_string());
+        created["end"] = Value::String("2000-01-01T01:00:00Z".to_string());
+        created["recurrence"] = Value::String("none".to_string());
+        created["timezone"] = Value::String("UTC".to_string());
+        let response = send(
+            &app,
+            admin_request("PUT", &window_uri, Some(created.to_string())),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            storage
+                .get_monitor_state(monitor_id.parse().unwrap())
+                .await
+                .unwrap(),
+            Some(MonitorState::Up)
+        );
+
+        let response = send(&app, admin_request("DELETE", &window_uri, None)).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let response = send(&app, admin_request("GET", &window_uri, None)).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let response = send(
+            &app,
+            admin_request("PUT", &window_uri, Some(created.to_string())),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let response = send(&app, admin_request("DELETE", &window_uri, None)).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
