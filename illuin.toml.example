@@ -5,6 +5,10 @@ port = 8080
 # MCP uses environment variables:
 # ILLUIN_MCP_TOKEN="replace-with-a-long-random-read-token"
 # ILLUIN_MCP_WRITE_TOKEN="replace-with-a-different-long-random-write-token"
+# ILLUIN_MCP_OIDC_ISSUER="https://id.example.com"
+# ILLUIN_MCP_OAUTH_AUDIENCE="https://illuin.example.com/mcp"
+# ILLUIN_MCP_OIDC_JWKS_URI="https://id.example.com/jwks"
+# ILLUIN_MCP_OAUTH_RESOURCE_URL="https://illuin.example.com/mcp"
 # ILLUIN_MCP_ALLOWED_HOSTS="localhost,127.0.0.1,::1"
 # ILLUIN_MCP_ALLOWED_ORIGINS="https://agent.example.com"
 

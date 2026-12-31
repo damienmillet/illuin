@@ -138,6 +138,10 @@ loss_tolerance_percent = 30
 | `ILLUIN_ADMIN_TOKEN` | Bearer token for API auth | none |
 | `ILLUIN_MCP_TOKEN` | Dedicated read-only bearer token for MCP | none (MCP rejects requests) |
 | `ILLUIN_MCP_WRITE_TOKEN` | Dedicated read/write bearer token for MCP | none (write tools reject requests) |
+| `ILLUIN_MCP_OIDC_ISSUER` | Expected OIDC issuer for OAuth2 access tokens | none |
+| `ILLUIN_MCP_OAUTH_AUDIENCE` | Required audience for OAuth2 access tokens | none |
+| `ILLUIN_MCP_OIDC_JWKS_URI` | JWKS endpoint used to verify OAuth2 signatures | none |
+| `ILLUIN_MCP_OAUTH_RESOURCE_URL` | Public MCP resource URL advertised in OAuth metadata | OAuth audience |
 | `ILLUIN_MCP_ALLOWED_HOSTS` | Comma-separated Host values accepted by MCP | `localhost,127.0.0.1,::1` |
 | `ILLUIN_MCP_ALLOWED_ORIGINS` | Comma-separated Origin values accepted by MCP | none |
 | `RUST_LOG` | Log level | `info` |
@@ -199,6 +203,25 @@ Write tools available with `ILLUIN_MCP_WRITE_TOKEN`:
 - `run_check`
 
 MCP responses redact basic-auth credentials, custom headers, URL credentials, and matching secret values. Manual checks executed through MCP or REST use the same runtime and persist their results before responding.
+
+### OAuth2/OIDC
+
+OAuth2 is enabled when `ILLUIN_MCP_OIDC_ISSUER`, `ILLUIN_MCP_OAUTH_AUDIENCE`, and `ILLUIN_MCP_OIDC_JWKS_URI` are all set. Illuin acts as an OAuth2 resource server: the external identity provider handles client registration, authorization, PKCE, consent, and token issuance.
+
+```bash
+export ILLUIN_MCP_OIDC_ISSUER="https://id.example.com"
+export ILLUIN_MCP_OAUTH_AUDIENCE="https://illuin.example.com/mcp"
+export ILLUIN_MCP_OIDC_JWKS_URI="https://id.example.com/jwks"
+# Optional when the resource URL differs from the audience:
+export ILLUIN_MCP_OAUTH_RESOURCE_URL="https://illuin.example.com/mcp"
+```
+
+Illuin accepts RS256 access tokens only and validates their signature, issuer, audience, expiration, and not-before claims. JWKS responses are cached for five minutes. ID tokens and tokens without an MCP scope are rejected.
+
+- `mcp:read` allows read tools.
+- `mcp:write` allows read and write tools.
+
+Static MCP tokens can remain configured alongside OAuth2. Protected Resource Metadata is available at `GET /.well-known/oauth-protected-resource/mcp`, and 401/403 responses include the metadata URL and required scope. HTTPS is required except for loopback development URLs.
 
 For a remote agent, set `ILLUIN_MCP_ALLOWED_HOSTS` to the comma-separated public Host values used to reach Illuin. The SDK rejects other Host values to prevent DNS-rebinding attacks. If the client sends an `Origin` header, set `ILLUIN_MCP_ALLOWED_ORIGINS` to the comma-separated allowed origins.
 
