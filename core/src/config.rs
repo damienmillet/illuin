@@ -110,6 +110,7 @@ impl MonitorEntry {
             MonitorConfig::Http { .. } => MonitorType::Http,
             MonitorConfig::Tcp { .. } => MonitorType::Tcp,
             MonitorConfig::Icmp { .. } => MonitorType::Icmp,
+            MonitorConfig::Dns { .. } => MonitorType::Dns,
             MonitorConfig::Push { .. } => MonitorType::Push,
         };
         Monitor {
@@ -381,6 +382,41 @@ retries = 1
         match monitor.config {
             MonitorConfig::Push { grace_seconds } => assert_eq!(grace_seconds, 300),
             _ => panic!("Expected Push config"),
+        }
+    }
+
+    #[test]
+    fn test_parse_dns_monitor() {
+        let config = Config::parse(
+            r#"
+[[monitors]]
+name = "Service address"
+type = "dns"
+host = "example.com"
+record_type = "A"
+expected_value = "192.0.2.1"
+resolver = "127.0.0.1:5353"
+interval_seconds = 30
+timeout_seconds = 5
+"#,
+        )
+        .expect("DNS config should parse");
+
+        let monitor = config.monitors[0].to_monitor();
+        assert_eq!(monitor.monitor_type, MonitorType::Dns);
+        match monitor.config {
+            MonitorConfig::Dns {
+                host,
+                record_type,
+                expected_value,
+                resolver,
+            } => {
+                assert_eq!(host, "example.com");
+                assert_eq!(record_type.as_str(), "A");
+                assert_eq!(expected_value.as_deref(), Some("192.0.2.1"));
+                assert_eq!(resolver.as_deref(), Some("127.0.0.1:5353"));
+            }
+            _ => panic!("Expected Dns config"),
         }
     }
 }

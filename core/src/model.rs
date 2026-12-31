@@ -2,7 +2,10 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::fmt;
+use std::{
+    fmt,
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+};
 use uuid::Uuid;
 
 /// Type of monitor check.
@@ -208,6 +211,51 @@ impl Monitor {
                     errors.push("ICMP loss tolerance cannot exceed 100%".to_string());
                 }
             }
+            MonitorConfig::Dns {
+                host,
+                record_type,
+                expected_value,
+                resolver,
+            } => {
+                if host.trim().is_empty() {
+                    errors.push("DNS host cannot be empty".to_string());
+                }
+                if let Some(resolver) = resolver {
+                    if resolver.parse::<SocketAddr>().is_err() {
+                        errors.push(
+                            "DNS resolver must be a valid IP:port socket address".to_string(),
+                        );
+                    }
+                }
+                if let Some(expected) = expected_value {
+                    match record_type {
+                        DnsRecordType::A => {
+                            if expected.parse::<Ipv4Addr>().is_err() {
+                                errors.push(
+                                    "Expected A record value must be a valid IPv4 address"
+                                        .to_string(),
+                                );
+                            }
+                        }
+                        DnsRecordType::Aaaa => {
+                            if expected.parse::<Ipv6Addr>().is_err() {
+                                errors.push(
+                                    "Expected AAAA record value must be a valid IPv6 address"
+                                        .to_string(),
+                                );
+                            }
+                        }
+                        DnsRecordType::Cname => {
+                            if expected.trim().is_empty() {
+                                errors.push(
+                                    "Expected CNAME record value cannot be empty".to_string(),
+                                );
+                            }
+                        }
+                        DnsRecordType::Txt => {}
+                    }
+                }
+            }
             MonitorConfig::Push { grace_seconds } => {
                 if *grace_seconds > 86400 {
                     errors.push(
@@ -222,6 +270,35 @@ impl Monitor {
         } else {
             Err(errors)
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub enum DnsRecordType {
+    #[serde(rename = "A")]
+    A,
+    #[serde(rename = "AAAA")]
+    Aaaa,
+    #[serde(rename = "CNAME")]
+    Cname,
+    #[serde(rename = "TXT")]
+    Txt,
+}
+
+impl DnsRecordType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::A => "A",
+            Self::Aaaa => "AAAA",
+            Self::Cname => "CNAME",
+            Self::Txt => "TXT",
+        }
+    }
+}
+
+impl fmt::Display for DnsRecordType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
@@ -258,6 +335,12 @@ pub enum MonitorConfig {
         packet_count: u32,
         #[serde(default = "default_loss_tolerance")]
         loss_tolerance_percent: u8,
+    },
+    Dns {
+        host: String,
+        record_type: DnsRecordType,
+        expected_value: Option<String>,
+        resolver: Option<String>,
     },
     Push {
         #[serde(default = "default_push_grace")]
@@ -657,5 +740,53 @@ mod tests {
             .unwrap_err()
             .iter()
             .any(|error| error.contains("grace period")));
+    }
+
+    #[test]
+    fn test_monitor_config_dns_serde() {
+        let config: MonitorConfig = serde_json::from_str(
+            r#"{"type":"dns","host":"example.com","record_type":"AAAA","expected_value":"2001:db8::1","resolver":"127.0.0.1:5353"}"#,
+        )
+        .unwrap();
+        match config {
+            MonitorConfig::Dns {
+                host,
+                record_type,
+                expected_value,
+                resolver,
+            } => {
+                assert_eq!(host, "example.com");
+                assert_eq!(record_type, DnsRecordType::Aaaa);
+                assert_eq!(expected_value.as_deref(), Some("2001:db8::1"));
+                assert_eq!(resolver.as_deref(), Some("127.0.0.1:5353"));
+            }
+            _ => panic!("Expected Dns config"),
+        }
+    }
+
+    #[test]
+    fn test_dns_validation_checks_host_resolver_and_expected_value() {
+        let mut monitor = Monitor::new(
+            "DNS".to_string(),
+            MonitorType::Dns,
+            MonitorConfig::Dns {
+                host: "example.com".to_string(),
+                record_type: DnsRecordType::A,
+                expected_value: Some("192.0.2.1".to_string()),
+                resolver: None,
+            },
+        );
+        assert!(monitor.validate().is_ok());
+
+        monitor.config = MonitorConfig::Dns {
+            host: String::new(),
+            record_type: DnsRecordType::A,
+            expected_value: Some("not-an-ip".to_string()),
+            resolver: Some("localhost".to_string()),
+        };
+        let errors = monitor.validate().unwrap_err();
+        assert!(errors.iter().any(|error| error.contains("host")));
+        assert!(errors.iter().any(|error| error.contains("IP:port")));
+        assert!(errors.iter().any(|error| error.contains("IPv4")));
     }
 }

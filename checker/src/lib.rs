@@ -1,5 +1,6 @@
 //! Checker implementations for Illuin.
 
+pub mod dns;
 pub mod http;
 pub mod icmp;
 pub mod tcp;
@@ -35,6 +36,7 @@ pub fn create_checker(monitor: &Monitor) -> Box<dyn Checker> {
         illuin_core::MonitorConfig::Http { .. } => Box::new(http::HttpChecker::new()),
         illuin_core::MonitorConfig::Tcp { .. } => Box::new(tcp::TcpChecker::new()),
         illuin_core::MonitorConfig::Icmp { .. } => Box::new(icmp::IcmpChecker::new()),
+        illuin_core::MonitorConfig::Dns { .. } => Box::new(dns::DnsChecker::new()),
         illuin_core::MonitorConfig::Push { .. } => Box::new(UnavailableChecker),
     }
 }
