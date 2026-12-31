@@ -139,10 +139,52 @@ impl MonitorEntry {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum NotificationConfig {
-    Webhook { url: String },
-    Discord { webhook_url: String },
-    Slack { webhook_url: String },
-    Ntfy { topic_url: String },
+    Webhook {
+        url: String,
+    },
+    Discord {
+        webhook_url: String,
+    },
+    Slack {
+        webhook_url: String,
+    },
+    Ntfy {
+        topic_url: String,
+    },
+    Smtp {
+        host: String,
+        #[serde(default = "default_smtp_port")]
+        port: u16,
+        sender: String,
+        recipients: Vec<String>,
+        #[serde(default = "default_smtp_username_env")]
+        username_env: String,
+        #[serde(default = "default_smtp_password_env")]
+        password_env: String,
+        #[serde(default)]
+        tls: SmtpTlsMode,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SmtpTlsMode {
+    None,
+    #[default]
+    StartTls,
+    Tls,
+}
+
+fn default_smtp_port() -> u16 {
+    587
+}
+
+fn default_smtp_username_env() -> String {
+    "ILLUIN_SMTP_USERNAME".to_string()
+}
+
+fn default_smtp_password_env() -> String {
+    "ILLUIN_SMTP_PASSWORD".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -180,6 +222,18 @@ impl std::fmt::Display for ConfigError {
 }
 
 impl std::error::Error for ConfigError {}
+
+fn valid_email(value: &str) -> bool {
+    let Some((local, domain)) = value.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !domain.is_empty()
+        && !domain.contains('@')
+        && value
+            .chars()
+            .all(|character| !character.is_whitespace() && !character.is_control())
+}
 
 impl Config {
     /// Load configuration from a TOML file.
@@ -239,6 +293,55 @@ impl Config {
                 message: "Reminder interval must be at least 1 second".to_string(),
                 line: None,
             });
+        }
+
+        for (index, notification) in self.notifications.iter().enumerate() {
+            let NotificationConfig::Smtp {
+                host,
+                port,
+                sender,
+                recipients,
+                username_env,
+                password_env,
+                ..
+            } = notification
+            else {
+                continue;
+            };
+            let error = |message: String| ConfigError {
+                message: format!("Notification channel {index} SMTP: {message}"),
+                line: None,
+            };
+            if host.trim().is_empty()
+                || host.contains("://")
+                || host.contains('@')
+                || host.chars().any(char::is_whitespace)
+            {
+                errors.push(error(
+                    "host must be a non-empty hostname without a scheme or userinfo".to_string(),
+                ));
+            }
+            if *port == 0 {
+                errors.push(error("port must be between 1 and 65535".to_string()));
+            }
+            if !valid_email(sender) {
+                errors.push(error("sender must be a valid email address".to_string()));
+            }
+            if recipients.is_empty() {
+                errors.push(error("at least one recipient is required".to_string()));
+            }
+            for recipient in recipients {
+                if !valid_email(recipient) {
+                    errors.push(error(
+                        "every recipient must be a valid email address".to_string(),
+                    ));
+                }
+            }
+            if username_env.trim().is_empty() || password_env.trim().is_empty() {
+                errors.push(error(
+                    "credential environment variable names cannot be empty".to_string(),
+                ));
+            }
         }
 
         // Validate monitors
@@ -581,6 +684,50 @@ timezone = "Europe/Paris"
         );
         assert_eq!(config.maintenance[0].recurrence.as_str(), "daily");
         assert_eq!(config.maintenance[0].timezone, "Europe/Paris");
+    }
+
+    #[test]
+    fn test_smtp_configuration_validation() {
+        let valid = r#"
+[[notifications]]
+type = "smtp"
+host = "127.0.0.1"
+port = 2525
+sender = "sender@example.com"
+recipients = ["one@example.com", "two@example.com"]
+tls = "none"
+"#;
+        let config = Config::parse(valid).expect("SMTP config should parse");
+        let NotificationConfig::Smtp {
+            port,
+            username_env,
+            password_env,
+            tls,
+            ..
+        } = &config.notifications[0]
+        else {
+            panic!("Expected SMTP config");
+        };
+        assert_eq!(*port, 2525);
+        assert_eq!(username_env, "ILLUIN_SMTP_USERNAME");
+        assert_eq!(password_env, "ILLUIN_SMTP_PASSWORD");
+        assert_eq!(*tls, SmtpTlsMode::None);
+
+        let invalid = [
+            valid.replace("host = \"127.0.0.1\"\n", ""),
+            valid.replace("host = \"127.0.0.1\"", "host = \"https://127.0.0.1\""),
+            valid.replace("port = 2525", "port = 0"),
+            valid.replace("sender = \"sender@example.com\"", "sender = \"invalid\""),
+            valid.replace(
+                "recipients = [\"one@example.com\", \"two@example.com\"]",
+                "recipients = []",
+            ),
+            valid.replace("two@example.com", "invalid"),
+            valid.replace("tls = \"none\"", "tls = \"invalid\""),
+        ];
+        for content in invalid {
+            assert!(Config::parse(&content).is_err(), "{content}");
+        }
     }
 
     #[test]

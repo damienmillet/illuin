@@ -24,7 +24,7 @@ Self-hosted uptime monitor and status pages in Rust. A single static binary, zer
 - **REST API** — everything controllable via API
 - **MCP server** — scoped monitoring tools for AI agents over Streamable HTTP
 - **Dashboard** — server-rendered UI with HTMX, dark mode
-- **Notifications** — webhook, Discord, Slack, ntfy
+- **Notifications** — webhook, Discord, Slack, ntfy, SMTP email
 - **Anti-false-positives** — retry thresholds, deduplicated alerts
 - **Scheduled maintenance** — one-time, daily, and weekly windows with IANA timezones
 
@@ -194,6 +194,8 @@ timezone = "Europe/Paris"
 | `ILLUIN_MCP_OAUTH_RESOURCE_URL` | Public MCP resource URL advertised in OAuth metadata | OAuth audience |
 | `ILLUIN_MCP_ALLOWED_HOSTS` | Comma-separated Host values accepted by MCP | `localhost,127.0.0.1,::1` |
 | `ILLUIN_MCP_ALLOWED_ORIGINS` | Comma-separated Origin values accepted by MCP | none |
+| `ILLUIN_SMTP_USERNAME` | Username for SMTP channels using the default credential environment mapping | unset |
+| `ILLUIN_SMTP_PASSWORD` | Password for SMTP channels using the default credential environment mapping | unset |
 | `RUST_LOG` | Log level | `info` |
 
 ## Maintenance Windows
@@ -352,6 +354,37 @@ webhook_url = "https://discord.example.com/api/webhooks/..."
 ```
 
 Slack uses `type = "slack"` with `webhook_url`, and ntfy uses `type = "ntfy"` with `topic_url`. Channel identity is derived from the channel type and a SHA-256 hash of its target, with a suffix for identical duplicate entries. Raw webhook and topic URLs are not written to the notification-delivery tables.
+
+### SMTP email
+
+SMTP uses lettre with rustls and the `ring` provider. Configure the channel and read credentials from environment variables rather than placing them in TOML:
+
+```toml
+[[notifications]]
+type = "smtp"
+host = "smtp.example.com"
+port = 587
+sender = "illuin@example.com"
+recipients = ["ops@example.com", "backup@example.com"]
+tls = "starttls"
+username_env = "ILLUIN_SMTP_USERNAME"
+password_env = "ILLUIN_SMTP_PASSWORD"
+```
+
+```bash
+export ILLUIN_SMTP_USERNAME="smtp-user"
+export ILLUIN_SMTP_PASSWORD="smtp-password"
+```
+
+Both credential variables must be present with valid Unicode values when either is set. Their names default to `ILLUIN_SMTP_USERNAME` and `ILLUIN_SMTP_PASSWORD` and can be changed per channel. Credential rotation does not change the channel's deduplication identity. Usernames, passwords, and tokens are not exposed in API responses or error messages, and lettre's optional command-logging feature is not enabled.
+
+- `starttls` (default) connects on the configured port, normally `587`, and requires a successful STARTTLS upgrade before authentication or message data.
+- `tls` wraps the connection in implicit TLS from the start, normally on port `465`.
+- `none` uses plaintext and is intended only for trusted local relays. Credentials with `none` are accepted only for loopback hosts; remote plaintext authentication is rejected.
+
+TLS certificate and hostname verification use the embedded Mozilla roots. Custom CA certificates are not currently exposed, so a self-signed or privately signed relay certificate fails validation. Initial, reminder, recovery, and test emails have distinct subjects and plain-text bodies. Delivery timeouts are 10 seconds.
+
+For troubleshooting, errors report only a safe category such as authentication failure, TLS negotiation failure, connection timeout, or an SMTP response code, together with the validated host and TLS mode. Check that both credential variables are set, the port matches the TLS mode, the provider allows PLAIN or LOGIN authentication, and its certificate chains to a public Mozilla root. Transport errors are isolated from monitoring and retried using the persistent schedule described below.
 
 Each successful initial incident delivery is persisted per incident and channel. While the incident remains unresolved and unacknowledged, reminders are attempted at the configured interval, measured from the previous attempt. Acknowledgement stops subsequent initial deliveries and reminders without resolving the incident. Resolution sends one successful recovery delivery per channel and no further reminders, including when the incident was acknowledged.
 

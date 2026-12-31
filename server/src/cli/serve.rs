@@ -2,7 +2,8 @@ use anyhow::{anyhow, Context};
 use clap::Args;
 use illuin_core::{Config, MaintenanceWindow, MonitorEntry, NotificationConfig, ReminderConfig};
 use illuin_notify::{
-    DiscordNotifier, NotificationManager, Notifier, NtfyNotifier, SlackNotifier, WebhookNotifier,
+    DiscordNotifier, NotificationManager, Notifier, NtfyNotifier, SlackNotifier, SmtpNotifier,
+    SmtpNotifierConfig, WebhookNotifier,
 };
 use illuin_storage::{SqliteStorage, Storage};
 use illuin_web::{
@@ -92,23 +93,10 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
         .as_ref()
         .map_or(&[][..], |config| config.notifications.as_slice());
     let channel_keys = notification_channel_keys(notification_configs);
-    let notifiers: Vec<Box<dyn Notifier>> = notification_configs
+    let notifiers = notification_configs
         .iter()
-        .map(|config| -> Box<dyn Notifier> {
-            match config {
-                NotificationConfig::Webhook { url } => Box::new(WebhookNotifier::new(url.clone())),
-                NotificationConfig::Discord { webhook_url } => {
-                    Box::new(DiscordNotifier::new(webhook_url.clone()))
-                }
-                NotificationConfig::Slack { webhook_url } => {
-                    Box::new(SlackNotifier::new(webhook_url.clone()))
-                }
-                NotificationConfig::Ntfy { topic_url } => {
-                    Box::new(NtfyNotifier::new(topic_url.clone()))
-                }
-            }
-        })
-        .collect();
+        .map(build_notifier)
+        .collect::<anyhow::Result<Vec<_>>>()?;
     let runtime = Arc::new(MonitorRuntime::new_with_notifications(
         storage.clone(),
         retention_days,
@@ -251,6 +239,60 @@ async fn sync_maintenance(
     }
 
     Ok(())
+}
+
+fn build_notifier(config: &NotificationConfig) -> anyhow::Result<Box<dyn Notifier>> {
+    let notifier: Box<dyn Notifier> = match config {
+        NotificationConfig::Webhook { url } => Box::new(WebhookNotifier::new(url.clone())),
+        NotificationConfig::Discord { webhook_url } => {
+            Box::new(DiscordNotifier::new(webhook_url.clone()))
+        }
+        NotificationConfig::Slack { webhook_url } => {
+            Box::new(SlackNotifier::new(webhook_url.clone()))
+        }
+        NotificationConfig::Ntfy { topic_url } => Box::new(NtfyNotifier::new(topic_url.clone())),
+        NotificationConfig::Smtp {
+            host,
+            port,
+            sender,
+            recipients,
+            username_env,
+            password_env,
+            tls,
+        } => {
+            let credentials = smtp_credentials(username_env, password_env)?;
+            Box::new(SmtpNotifier::new(
+                SmtpNotifierConfig {
+                    host: host.clone(),
+                    port: *port,
+                    sender: sender.clone(),
+                    recipients: recipients.clone(),
+                    tls: *tls,
+                },
+                credentials,
+            )?)
+        }
+    };
+    Ok(notifier)
+}
+
+fn smtp_credentials(
+    username_env: &str,
+    password_env: &str,
+) -> anyhow::Result<Option<(String, String)>> {
+    match (
+        std::env::var(username_env),
+        std::env::var(password_env),
+    ) {
+        (Ok(username), Ok(password)) => Ok(Some((username, password))),
+        (
+            Err(std::env::VarError::NotPresent),
+            Err(std::env::VarError::NotPresent),
+        ) => Ok(None),
+        _ => Err(anyhow!(
+            "SMTP credentials require both {username_env} and {password_env} to be set with valid Unicode values"
+        )),
+    }
 }
 
 async fn shutdown_signal() {
@@ -456,5 +498,43 @@ mod tests {
         assert!(error
             .to_string()
             .contains("Maintenance window monitor does not exist"));
+    }
+
+    #[test]
+    fn test_smtp_environment_credentials_are_complete_and_redacted() {
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let username_env = format!("ILLUIN_TEST_SMTP_USERNAME_{suffix}");
+        let password_env = format!("ILLUIN_TEST_SMTP_PASSWORD_{suffix}");
+        std::env::remove_var(&username_env);
+        std::env::remove_var(&password_env);
+        assert!(smtp_credentials(&username_env, &password_env)
+            .unwrap()
+            .is_none());
+
+        std::env::set_var(&username_env, "smtp-user-secret");
+        let error = smtp_credentials(&username_env, &password_env).unwrap_err();
+        assert!(error.to_string().contains(&username_env));
+        assert!(error.to_string().contains(&password_env));
+        assert!(!error.to_string().contains("smtp-user-secret"));
+
+        std::env::set_var(&password_env, "smtp-password-secret");
+        assert!(smtp_credentials(&username_env, &password_env)
+            .unwrap()
+            .is_some());
+        let config = NotificationConfig::Smtp {
+            host: "smtp.example.com".to_string(),
+            port: 25,
+            sender: "sender@example.com".to_string(),
+            recipients: vec!["recipient@example.com".to_string()],
+            username_env: username_env.clone(),
+            password_env: password_env.clone(),
+            tls: illuin_core::SmtpTlsMode::None,
+        };
+        let error = build_notifier(&config).err().unwrap();
+        assert!(!error.to_string().contains("smtp-user-secret"));
+        assert!(!error.to_string().contains("smtp-password-secret"));
+
+        std::env::remove_var(&username_env);
+        std::env::remove_var(&password_env);
     }
 }
