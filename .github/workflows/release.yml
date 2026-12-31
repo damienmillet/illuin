@@ -37,17 +37,6 @@ jobs:
         with:
           ref: ${{ github.event.release.tag_name || github.event.inputs.tag }}
 
-      - name: Install musl tools (x86_64)
-        if: matrix.target == 'x86_64-unknown-linux-musl'
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
-
-      - name: Install musl cross toolchain (aarch64)
-        if: matrix.target == 'aarch64-unknown-linux-musl'
-        run: |
-          curl -L https://musl.cc/aarch64-linux-musl-cross.tgz -o /tmp/musl-cross.tgz
-          sudo tar -xzf /tmp/musl-cross.tgz -C /usr/local/
-          echo "/usr/local/aarch64-linux-musl-cross/bin" >> "$GITHUB_PATH"
-
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -58,13 +47,17 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
-      - name: Build
+      - name: Install cross
+        if: contains(matrix.target, 'linux-musl')
+        run: cargo install cross --locked
+
+      - name: Build (musl via cross)
+        if: contains(matrix.target, 'linux-musl')
+        run: cross build --release --target ${{ matrix.target }} -p illuin
+
+      - name: Build (native)
+        if: "!contains(matrix.target, 'linux-musl')"
         run: cargo build --release --target ${{ matrix.target }} -p illuin
-        env:
-          CC_x86_64_unknown_linux_musl: musl-gcc
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
-          CC_aarch64_unknown_linux_musl: aarch64-linux-musl-gcc
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-musl-gcc
 
       - name: Verify binary
         run: |
