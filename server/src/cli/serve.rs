@@ -67,7 +67,12 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
     }
 
     let storage: Arc<dyn Storage> = storage;
-    let runtime = Arc::new(MonitorRuntime::new(storage.clone()));
+    let runtime = Arc::new(match &config {
+        Some(config) => {
+            MonitorRuntime::new_with_retention(storage.clone(), config.database.retention_days)
+        }
+        None => MonitorRuntime::new(storage.clone()),
+    });
     runtime.start().await?;
 
     let state = AppState {

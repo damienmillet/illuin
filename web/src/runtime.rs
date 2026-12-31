@@ -6,7 +6,7 @@ use illuin_core::{
 };
 use illuin_storage::Storage;
 use sha2::{Digest, Sha256};
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 use subtle::ConstantTimeEq;
 use tokio::sync::{mpsc, Mutex};
 use uuid::Uuid;
@@ -23,10 +23,30 @@ pub struct MonitorRuntime {
     storage: Arc<dyn Storage>,
     scheduler: Arc<Scheduler>,
     state_machine: Arc<Mutex<StateMachine>>,
+    retention_days: u32,
+    retention_interval: Duration,
+    retention_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
 }
 
 impl MonitorRuntime {
     pub fn new(storage: Arc<dyn Storage>) -> Self {
+        Self::new_with_retention(storage, 90)
+    }
+
+    pub fn new_with_retention(storage: Arc<dyn Storage>, retention_days: u32) -> Self {
+        Self::build(storage, retention_days, Duration::from_secs(3600))
+    }
+
+    #[cfg(test)]
+    fn new_with_retention_interval(
+        storage: Arc<dyn Storage>,
+        retention_days: u32,
+        retention_interval: Duration,
+    ) -> Self {
+        Self::build(storage, retention_days, retention_interval)
+    }
+
+    fn build(storage: Arc<dyn Storage>, retention_days: u32, retention_interval: Duration) -> Self {
         let (check_tx, mut check_rx) = mpsc::channel::<(Monitor, CheckResult)>(1024);
         let scheduler = Arc::new(Scheduler::new(check_tx));
         let state_machine = Arc::new(Mutex::new(StateMachine::new()));
@@ -56,11 +76,18 @@ impl MonitorRuntime {
             storage,
             scheduler,
             state_machine,
+            retention_days,
+            retention_interval,
+            retention_task: Arc::new(Mutex::new(None)),
         }
     }
 
     pub async fn start(&self) -> anyhow::Result<()> {
         self.scheduler.start().await;
+        self.storage
+            .enforce_retention(self.retention_days, jiff::Timestamp::now())
+            .await?;
+        self.start_retention().await;
         let monitors = self.storage.list_monitors().await?;
         for monitor in monitors {
             if !monitor.enabled {
@@ -80,7 +107,33 @@ impl MonitorRuntime {
         Ok(())
     }
 
+    async fn start_retention(&self) {
+        let mut current_task = self.retention_task.lock().await;
+        if current_task.is_some() {
+            return;
+        }
+        let storage = self.storage.clone();
+        let retention_days = self.retention_days;
+        let retention_interval = self.retention_interval;
+        *current_task = Some(tokio::spawn(async move {
+            let start = tokio::time::Instant::now() + retention_interval;
+            let mut interval = tokio::time::interval_at(start, retention_interval);
+            loop {
+                interval.tick().await;
+                if let Err(error) = storage
+                    .enforce_retention(retention_days, jiff::Timestamp::now())
+                    .await
+                {
+                    tracing::error!(%error, "Failed to enforce check retention");
+                }
+            }
+        }));
+    }
+
     pub async fn stop(&self) {
+        if let Some(task) = self.retention_task.lock().await.take() {
+            task.abort();
+        }
         self.scheduler.stop().await;
     }
 
@@ -684,5 +737,64 @@ mod tests {
             Some(MonitorState::Up)
         );
         assert!(storage.list_ongoing_incidents().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn retention_runs_periodically_and_is_idempotent_across_restarts() {
+        let storage = Arc::new(SqliteStorage::new_in_memory().await.unwrap());
+        storage.migrate().await.unwrap();
+        let mut monitor = monitor();
+        monitor.enabled = false;
+        storage.create_monitor(&monitor).await.unwrap();
+        let old_timestamp = jiff::Timestamp::now()
+            .checked_sub(Duration::from_secs(2 * 86400))
+            .unwrap();
+        storage
+            .record_check(&CheckResult {
+                monitor_id: monitor.id,
+                timestamp: old_timestamp,
+                success: true,
+                latency_ms: 10,
+                error: None,
+                cause: None,
+                details: CheckDetails::default(),
+            })
+            .await
+            .unwrap();
+        let dyn_storage: Arc<dyn Storage> = storage.clone();
+        let runtime = MonitorRuntime::new_with_retention_interval(
+            dyn_storage.clone(),
+            1,
+            Duration::from_millis(10),
+        );
+
+        runtime.start().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(35)).await;
+        runtime.stop().await;
+
+        assert!(storage.get_checks(monitor.id, 10).await.unwrap().is_empty());
+        assert_eq!(
+            storage
+                .list_hourly_aggregates(monitor.id)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let restarted =
+            MonitorRuntime::new_with_retention_interval(dyn_storage, 1, Duration::from_millis(10));
+        restarted.start().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        restarted.stop().await;
+
+        assert_eq!(
+            storage
+                .list_hourly_aggregates(monitor.id)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
     }
 }

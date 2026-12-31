@@ -332,6 +332,20 @@ url = "https://example.com"
     }
 
     #[test]
+    fn test_validate_invalid_retention() {
+        let toml = r#"
+[database]
+retention_days = 0
+"#;
+        let result = Config::parse(toml);
+        assert!(result.is_err());
+        let errors = result.unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|error| error.message.contains("Retention days")));
+    }
+
+    #[test]
     fn test_monitor_entry_to_monitor() {
         let entry = MonitorEntry {
             name: "Test".to_string(),

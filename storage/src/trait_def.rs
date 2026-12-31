@@ -4,7 +4,10 @@
 //! and future PostgreSQL support without changing the rest of the codebase.
 
 use async_trait::async_trait;
-use illuin_core::{CheckResult, Incident, LatencySummary, Monitor, MonitorState, UptimeSummary};
+use illuin_core::{
+    CheckResult, HourlyAggregate, Incident, LatencySummary, Monitor, MonitorState, RetentionReport,
+    UptimeSummary,
+};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,6 +74,17 @@ pub trait Storage: Send + Sync {
 
     /// Purge check results older than the given number of days.
     async fn purge_old_checks(&self, older_than_days: u32) -> anyhow::Result<u64>;
+
+    async fn enforce_retention(
+        &self,
+        retention_days: u32,
+        now: jiff::Timestamp,
+    ) -> anyhow::Result<RetentionReport>;
+
+    async fn list_hourly_aggregates(
+        &self,
+        monitor_id: Uuid,
+    ) -> anyhow::Result<Vec<HourlyAggregate>>;
 
     // --- Incidents ---
 

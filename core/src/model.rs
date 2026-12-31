@@ -534,6 +534,23 @@ fn nearest_rank(sorted_latencies: &[u64], percentile: usize) -> Option<u64> {
     sorted_latencies.get(rank - 1).copied()
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HourlyAggregate {
+    pub monitor_id: Uuid,
+    pub hour_start: jiff::Timestamp,
+    pub total_checks: u64,
+    pub successful_checks: u64,
+    pub downtime_seconds: u64,
+    pub latency_sample_count: u64,
+    pub latency_average_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RetentionReport {
+    pub aggregated_hours: u64,
+    pub purged_checks: u64,
+}
+
 /// Uptime summary for a monitor over a period.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UptimeSummary {
