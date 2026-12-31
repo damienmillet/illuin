@@ -5,6 +5,24 @@ All notable changes to Illuin will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1](https://github.com/damienmillet/illuin/compare/v0.1.0...v0.1.1) (2026-12-31)
+
+
+### Features
+
+* add CLI subcommands for install, upgrade, uninstall, and serve ([#40](https://github.com/damienmillet/illuin/issues/40)) ([6dd7b41](https://github.com/damienmillet/illuin/commit/6dd7b413ab7b9763382ce2fae1854b09eae949d7))
+
+
+### Bug Fixes
+
+* use jsonpath instead of field for TOML extra-file ([#43](https://github.com/damienmillet/illuin/issues/43)) ([017947a](https://github.com/damienmillet/illuin/commit/017947a8d0436af0cb5f9bec13341ba43599344b)), refs [#41](https://github.com/damienmillet/illuin/issues/41)
+* use simple strategy for release-please with Cargo workspace ([#42](https://github.com/damienmillet/illuin/issues/42)) ([ba35918](https://github.com/damienmillet/illuin/commit/ba35918365162da72eeb9ca26220822977db6db2)), refs [#41](https://github.com/damienmillet/illuin/issues/41)
+
+
+### Documentation
+
+* clarify deployment paths and platform support (Linux vs macOS) ([#39](https://github.com/damienmillet/illuin/issues/39)) ([df4b5cb](https://github.com/damienmillet/illuin/commit/df4b5cb38bbd92f99f3bdaf998512d027e301c5f)), refs [#38](https://github.com/damienmillet/illuin/issues/38)
+
 ## [0.1.0] — Unreleased
 
 ### Added
