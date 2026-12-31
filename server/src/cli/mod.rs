@@ -1,0 +1,27 @@
+pub mod install;
+pub mod serve;
+pub mod uninstall;
+pub mod upgrade;
+
+use clap::{Parser, Subcommand};
+
+#[derive(Parser)]
+#[command(name = "illuin")]
+#[command(about = "Self-hosted uptime monitor and status pages", long_about = None)]
+#[command(version)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Option<Commands>,
+}
+
+#[derive(Subcommand)]
+pub enum Commands {
+    /// Start the Illuin server (default)
+    Serve(serve::ServeArgs),
+    /// Install Illuin as a systemd service (Linux only)
+    Install(install::InstallArgs),
+    /// Upgrade Illuin to the latest release
+    Upgrade(upgrade::UpgradeArgs),
+    /// Uninstall the Illuin systemd service (Linux only)
+    Uninstall(uninstall::UninstallArgs),
+}
