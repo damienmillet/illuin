@@ -2,6 +2,10 @@
 host = "127.0.0.1"
 port = 8080
 # admin_token = "change-me-in-production"
+# MCP uses environment variables:
+# ILLUIN_MCP_TOKEN="replace-with-a-long-random-token"
+# ILLUIN_MCP_ALLOWED_HOSTS="localhost,127.0.0.1,::1"
+# ILLUIN_MCP_ALLOWED_ORIGINS="https://agent.example.com"
 
 [database]
 path = "illuin.db"
