@@ -1,14 +1,18 @@
 use anyhow::{anyhow, Context};
 use clap::Args;
-use illuin_core::{Config, MaintenanceWindow, MonitorEntry};
+use illuin_core::{Config, MaintenanceWindow, MonitorEntry, NotificationConfig, ReminderConfig};
+use illuin_notify::{
+    DiscordNotifier, NotificationManager, Notifier, NtfyNotifier, SlackNotifier, WebhookNotifier,
+};
 use illuin_storage::{SqliteStorage, Storage};
 use illuin_web::{
     build_router,
     mcp::McpConfig,
+    notifications::notification_channel_keys,
     runtime::{validate_maintenance_window, MonitorRuntime},
     AppState,
 };
-use std::{collections::HashSet, path::Path, sync::Arc};
+use std::{collections::HashSet, path::Path, sync::Arc, time::Duration};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Args, Debug)]
@@ -74,12 +78,44 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
         );
     }
 
-    let runtime = Arc::new(match &config {
-        Some(config) => {
-            MonitorRuntime::new_with_retention(storage.clone(), config.database.retention_days)
-        }
-        None => MonitorRuntime::new(storage.clone()),
-    });
+    let retention_days = config
+        .as_ref()
+        .map_or(90, |config| config.database.retention_days);
+    let reminder_interval = Duration::from_secs(
+        config
+            .as_ref()
+            .map_or(ReminderConfig::default().interval_seconds, |config| {
+                config.reminders.interval_seconds
+            }),
+    );
+    let notification_configs = config
+        .as_ref()
+        .map_or(&[][..], |config| config.notifications.as_slice());
+    let channel_keys = notification_channel_keys(notification_configs);
+    let notifiers: Vec<Box<dyn Notifier>> = notification_configs
+        .iter()
+        .map(|config| -> Box<dyn Notifier> {
+            match config {
+                NotificationConfig::Webhook { url } => Box::new(WebhookNotifier::new(url.clone())),
+                NotificationConfig::Discord { webhook_url } => {
+                    Box::new(DiscordNotifier::new(webhook_url.clone()))
+                }
+                NotificationConfig::Slack { webhook_url } => {
+                    Box::new(SlackNotifier::new(webhook_url.clone()))
+                }
+                NotificationConfig::Ntfy { topic_url } => {
+                    Box::new(NtfyNotifier::new(topic_url.clone()))
+                }
+            }
+        })
+        .collect();
+    let runtime = Arc::new(MonitorRuntime::new_with_notifications(
+        storage.clone(),
+        retention_days,
+        reminder_interval,
+        NotificationManager::new(notifiers),
+        channel_keys,
+    ));
     runtime.start().await?;
 
     let state = AppState {

@@ -7,7 +7,9 @@ mod aggregates;
 mod maintenance;
 
 use crate::migrations::MIGRATIONS;
-use crate::trait_def::{AcknowledgementOutcome, PushTokenRecord, Storage};
+use crate::trait_def::{
+    AcknowledgementOutcome, NotificationDelivery, NotificationKind, PushTokenRecord, Storage,
+};
 use async_trait::async_trait;
 use illuin_core::{
     CheckDetails, CheckResult, HourlyAggregate, Incident, IncidentCause, LatencySummary,
@@ -509,6 +511,79 @@ impl Storage for SqliteStorage {
         Ok(())
     }
 
+    async fn list_notification_deliveries(
+        &self,
+        incident_id: Uuid,
+    ) -> anyhow::Result<Vec<NotificationDelivery>> {
+        let result = self
+            .conn
+            .call(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT incident_id, channel_key, kind, last_attempt_at, send_count FROM notification_deliveries WHERE incident_id = ?1 ORDER BY channel_key, kind",
+                )?;
+                let rows = stmt
+                    .query_map(rusqlite::params![incident_id.to_string()], |row| {
+                        let incident_id: String = row.get(0)?;
+                        let kind: String = row.get(2)?;
+                        let kind = match kind.as_str() {
+                            "initial" => NotificationKind::Initial,
+                            "reminder" => NotificationKind::Reminder,
+                            "recovery" => NotificationKind::Recovery,
+                            _ => return Err(rusqlite::Error::InvalidQuery),
+                        };
+                        let last_attempt_at: String = row.get(3)?;
+                        let send_count: i64 = row.get(4)?;
+                        Ok(NotificationDelivery {
+                            incident_id: Uuid::from_str(&incident_id).map_err(serde_err)?,
+                            channel_key: row.get(1)?,
+                            kind,
+                            last_attempt_at: parse_stored_timestamp(&last_attempt_at)
+                                .map_err(serde_err)?,
+                            send_count: send_count as u32,
+                        })
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(rows)
+            })
+            .await?;
+        Ok(result)
+    }
+
+    async fn record_notification_attempt(
+        &self,
+        incident_id: Uuid,
+        channel_key: &str,
+        kind: NotificationKind,
+        attempted_at: jiff::Timestamp,
+        sent: bool,
+    ) -> anyhow::Result<()> {
+        let channel_key = channel_key.to_string();
+        self.conn
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                tx.execute(
+                    "INSERT INTO notification_deliveries (incident_id, channel_key, kind, last_attempt_at, send_count) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(incident_id, channel_key, kind) DO UPDATE SET last_attempt_at = excluded.last_attempt_at, send_count = notification_deliveries.send_count + excluded.send_count",
+                    rusqlite::params![
+                        incident_id.to_string(),
+                        channel_key,
+                        kind.as_str(),
+                        attempted_at.to_string(),
+                        if sent { 1i64 } else { 0i64 },
+                    ],
+                )?;
+                if sent {
+                    tx.execute(
+                        "UPDATE incidents SET notifications_sent = notifications_sent + 1 WHERE id = ?1",
+                        rusqlite::params![incident_id.to_string()],
+                    )?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
+        Ok(())
+    }
+
     async fn get_uptime_summary(
         &self,
         monitor_id: Uuid,
@@ -805,6 +880,100 @@ mod tests {
         assert_eq!(
             storage.acknowledge_incident(Uuid::new_v4()).await.unwrap(),
             AcknowledgementOutcome::NotFound
+        );
+    }
+
+    #[tokio::test]
+    async fn notification_attempts_persist_schedule_and_success_counts() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        storage.migrate().await.unwrap();
+        let monitor = push_monitor();
+        storage.create_monitor(&monitor).await.unwrap();
+        let incident = Incident::new(monitor.id, IncidentCause::Timeout, "Down".to_string());
+        storage.create_incident(&incident).await.unwrap();
+        let at = |second: i64| jiff::Timestamp::from_second(1_767_225_600 + second).unwrap();
+
+        storage
+            .record_notification_attempt(
+                incident.id,
+                "webhook:hash",
+                NotificationKind::Initial,
+                at(0),
+                false,
+            )
+            .await
+            .unwrap();
+        storage
+            .record_notification_attempt(
+                incident.id,
+                "webhook:hash",
+                NotificationKind::Initial,
+                at(10),
+                true,
+            )
+            .await
+            .unwrap();
+        storage
+            .record_notification_attempt(
+                incident.id,
+                "webhook:hash",
+                NotificationKind::Reminder,
+                at(20),
+                true,
+            )
+            .await
+            .unwrap();
+        storage
+            .record_notification_attempt(
+                incident.id,
+                "webhook:hash",
+                NotificationKind::Reminder,
+                at(30),
+                false,
+            )
+            .await
+            .unwrap();
+        storage
+            .record_notification_attempt(
+                incident.id,
+                "webhook:hash",
+                NotificationKind::Recovery,
+                at(40),
+                true,
+            )
+            .await
+            .unwrap();
+
+        let deliveries = storage
+            .list_notification_deliveries(incident.id)
+            .await
+            .unwrap();
+        assert_eq!(deliveries.len(), 3);
+        let initial = deliveries
+            .iter()
+            .find(|delivery| delivery.kind == NotificationKind::Initial)
+            .unwrap();
+        assert_eq!(initial.send_count, 1);
+        assert_eq!(initial.last_attempt_at, at(10));
+        let reminder = deliveries
+            .iter()
+            .find(|delivery| delivery.kind == NotificationKind::Reminder)
+            .unwrap();
+        assert_eq!(reminder.send_count, 1);
+        assert_eq!(reminder.last_attempt_at, at(30));
+        let recovery = deliveries
+            .iter()
+            .find(|delivery| delivery.kind == NotificationKind::Recovery)
+            .unwrap();
+        assert_eq!(recovery.send_count, 1);
+        assert_eq!(
+            storage
+                .get_incident(incident.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .notifications_sent,
+            3
         );
     }
 

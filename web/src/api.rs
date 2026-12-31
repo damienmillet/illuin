@@ -476,7 +476,7 @@ async fn acknowledge_incident(
 ) -> Result<Json<Incident>, StatusCode> {
     verify_token(&headers, &state)?;
     match state
-        .storage
+        .runtime
         .acknowledge_incident(id)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?

@@ -114,5 +114,22 @@ CREATE TABLE IF NOT EXISTS maintenance_states (
 );
 "#;
 
+pub const MIGRATION_5: &str = r#"
+CREATE TABLE IF NOT EXISTS notification_deliveries (
+    incident_id TEXT NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
+    channel_key TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    last_attempt_at TEXT NOT NULL,
+    send_count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (incident_id, channel_key, kind)
+);
+"#;
+
 /// All migrations in order.
-pub const MIGRATIONS: &[&str] = &[MIGRATION_1, MIGRATION_2, MIGRATION_3, MIGRATION_4];
+pub const MIGRATIONS: &[&str] = &[
+    MIGRATION_1,
+    MIGRATION_2,
+    MIGRATION_3,
+    MIGRATION_4,
+    MIGRATION_5,
+];

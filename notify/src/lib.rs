@@ -287,6 +287,30 @@ impl NotificationManager {
         any_sent
     }
 
+    pub async fn notify_incident_at(
+        &self,
+        index: usize,
+        monitor: &Monitor,
+        incident: &Incident,
+    ) -> bool {
+        match self.notifiers.get(index) {
+            Some(notifier) => notifier.notify_incident(monitor, incident).await.is_ok(),
+            None => false,
+        }
+    }
+
+    pub async fn notify_recovery_at(
+        &self,
+        index: usize,
+        monitor: &Monitor,
+        incident: &Incident,
+    ) -> bool {
+        match self.notifiers.get(index) {
+            Some(notifier) => notifier.notify_recovery(monitor, incident).await.is_ok(),
+            None => false,
+        }
+    }
+
     /// Send test notifications to all channels.
     pub async fn send_test_all(&self) -> Vec<anyhow::Result<()>> {
         let mut results = Vec::new();

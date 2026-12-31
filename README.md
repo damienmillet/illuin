@@ -332,7 +332,32 @@ An authenticated operator can acknowledge an ongoing incident with `POST /api/in
 
 `GET /api/incidents/{id}` returns the incident detail, including `acknowledged` and `resolved_at`. The existing `GET /api/incidents` list remains limited to ongoing incidents and also includes `acknowledged`. Acknowledgement is persisted in SQLite and never resolves an incident; resolution remains driven by a successful check.
 
-The persistent flag is the opt-out signal for the separate prolonged-down reminder scheduler, which must skip acknowledged incidents. Reminder scheduling is not added by this endpoint.
+Prolonged-down reminders skip acknowledged incidents. Acknowledgement does not resolve the incident and does not suppress the recovery notification sent after a successful check.
+
+## Notification Delivery and Reminders
+
+Notification channels are configured with `[[notifications]]`, and the global reminder interval uses `[reminders]`. The interval defaults to `300` seconds and must be at least `1`:
+
+```toml
+[reminders]
+interval_seconds = 300
+
+[[notifications]]
+type = "webhook"
+url = "https://hooks.example.com/illuin"
+
+[[notifications]]
+type = "discord"
+webhook_url = "https://discord.example.com/api/webhooks/..."
+```
+
+Slack uses `type = "slack"` with `webhook_url`, and ntfy uses `type = "ntfy"` with `topic_url`. Channel identity is derived from the channel type and a SHA-256 hash of its target, with a suffix for identical duplicate entries. Raw webhook and topic URLs are not written to the notification-delivery tables.
+
+Each successful initial incident delivery is persisted per incident and channel. While the incident remains unresolved and unacknowledged, reminders are attempted at the configured interval, measured from the previous attempt. Acknowledgement stops subsequent initial deliveries and reminders without resolving the incident. Resolution sends one successful recovery delivery per channel and no further reminders, including when the incident was acknowledged.
+
+A failed channel does not block other channels, check persistence, or incident transitions. Its initial, reminder, or recovery attempt is retried after the same interval; a channel cannot send reminders until its initial delivery has succeeded. Attempt timestamps and successful delivery counts are stored in SQLite, so restarts do not resend successful initial deliveries, reset reminder schedules, or duplicate successful recoveries. Pending initial and recovery deliveries are reconciled at startup and once per second thereafter. `notifications_sent` counts successful deliveries across all channels and notification types, not failed attempts. Maintenance suppresses notification reconciliation until the monitor leaves maintenance.
+
+External HTTP delivery and SQLite cannot be committed atomically. If the process crashes after a provider accepts a request but before the attempt is committed, that provider can be retried; persistent deduplication is therefore not a distributed exactly-once guarantee across arbitrary crash points.
 
 ## API
 
