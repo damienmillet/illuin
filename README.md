@@ -436,6 +436,37 @@ Unknown routes return `404 Not Found`: a JSON body `{"error": "not found", "path
 | `POST` | `/api/monitors/{id}/push-token` | Rotate a push monitor token and return the new raw token once |
 | `POST` | `/api/push/{id}` | Record a heartbeat using the dedicated push bearer token |
 
+### Notification chain tests
+
+`POST /api/notifications/test` sends a real test message through every configured notification channel. To test one channel independently, add its name as a query parameter, for example `POST /api/notifications/test?channel=smtp`. Channel names are their configuration type (`webhook`, `discord`, `slack`, `ntfy`, `smtp`, or `telegram`); identical types are disambiguated in configuration order as `smtp:2`, `smtp:3`, and so on. The endpoint uses the same admin bearer authentication as the other API routes.
+
+```bash
+curl -X POST -H "Authorization: Bearer $ILLUIN_ADMIN_TOKEN" \
+  http://127.0.0.1:8080/api/notifications/test
+
+curl -X POST -H "Authorization: Bearer $ILLUIN_ADMIN_TOKEN" \
+  'http://127.0.0.1:8080/api/notifications/test?channel=telegram'
+```
+
+The response contains one result per attempted channel, in configuration order:
+
+```json
+{
+  "results": [
+    { "channel": "smtp", "success": true },
+    {
+      "channel": "telegram",
+      "success": false,
+      "error": "Notification delivery failed"
+    }
+  ]
+}
+```
+
+Partial failure still returns `200 OK` and does not prevent results from other channels. Error details are deliberately generic so webhook URLs, bot tokens, SMTP credentials, and raw provider responses cannot leak into API responses. Missing or invalid admin credentials return `401 Unauthorized` when admin authentication is configured. An unknown channel name returns `404 Not Found` before any message is sent.
+
+Test alerts call only the notifiers: they do not create checks or incidents, change monitor state, increment notification counters, or create reminder schedules, and they do not alter real-incident deduplication. For troubleshooting, use the channel name and `success` field to identify the failing configuration, then check its provider credentials, destination, network connectivity, and the sanitized Illuin logs. These requests send actual test messages to the configured destinations; they do not simulate a down incident.
+
 ### Maintenance
 
 | Method | Endpoint | Description |

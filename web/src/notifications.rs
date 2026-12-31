@@ -1,6 +1,7 @@
 use illuin_core::{Incident, Monitor, NotificationConfig};
 use illuin_notify::NotificationManager;
 use illuin_storage::{NotificationDelivery, NotificationKind, Storage};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use uuid::Uuid;
@@ -9,8 +10,17 @@ use uuid::Uuid;
 pub(crate) struct NotificationRuntime {
     manager: Arc<NotificationManager>,
     channel_keys: Arc<Vec<String>>,
+    channel_names: Arc<Vec<String>>,
     reminder_interval: Duration,
     poll_interval: Duration,
+}
+
+#[derive(Serialize)]
+pub(crate) struct NotificationTestResult {
+    pub(crate) channel: String,
+    pub(crate) success: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) error: Option<String>,
 }
 
 impl NotificationRuntime {
@@ -29,9 +39,11 @@ impl NotificationRuntime {
         reminder_interval: Duration,
         poll_interval: Duration,
     ) -> Self {
+        let channel_names = notification_channel_names(&channel_keys);
         Self {
             manager: Arc::new(manager),
             channel_keys: Arc::new(channel_keys),
+            channel_names: Arc::new(channel_names),
             reminder_interval,
             poll_interval,
         }
@@ -43,6 +55,32 @@ impl NotificationRuntime {
 
     pub(crate) fn has_channels(&self) -> bool {
         !self.channel_keys.is_empty()
+    }
+
+    pub(crate) async fn send_tests(
+        &self,
+        channel: Option<&str>,
+    ) -> Option<Vec<NotificationTestResult>> {
+        if let Some(channel) = channel {
+            let index = self
+                .channel_names
+                .iter()
+                .position(|candidate| candidate == channel)?;
+            let channel = self.channel_names[index].clone();
+            let result = self.manager.send_test_at(index).await;
+            return Some(vec![notification_test_result(channel, result)]);
+        }
+
+        let results = self.manager.send_test_all().await;
+        Some(
+            results
+                .into_iter()
+                .enumerate()
+                .map(|(index, result)| {
+                    notification_test_result(self.channel_names[index].clone(), result)
+                })
+                .collect(),
+        )
     }
 
     pub(crate) async fn reconcile_all(
@@ -166,6 +204,37 @@ impl NotificationRuntime {
     }
 }
 
+fn notification_channel_names(keys: &[String]) -> Vec<String> {
+    let mut occurrences = HashMap::new();
+    keys.iter()
+        .map(|key| {
+            let kind = key.split(':').next().unwrap_or(key);
+            let occurrence = occurrences.entry(kind).or_insert(0);
+            *occurrence += 1;
+            if *occurrence == 1 {
+                kind.to_string()
+            } else {
+                format!("{kind}:{}", *occurrence)
+            }
+        })
+        .collect()
+}
+
+fn notification_test_result(channel: String, result: anyhow::Result<()>) -> NotificationTestResult {
+    match result {
+        Ok(()) => NotificationTestResult {
+            channel,
+            success: true,
+            error: None,
+        },
+        Err(_) => NotificationTestResult {
+            channel,
+            success: false,
+            error: Some("Notification delivery failed".to_string()),
+        },
+    }
+}
+
 fn attempt_due(
     delivery: Option<&NotificationDelivery>,
     interval: Duration,
@@ -277,6 +346,10 @@ pub(crate) mod test_support {
         }
 
         async fn send_test(&self) -> anyhow::Result<()> {
+            self.calls.lock().await.push(format!("test:{}", self.label));
+            if self.fail {
+                anyhow::bail!("fake test delivery failure for secret-token");
+            }
             Ok(())
         }
     }
@@ -695,6 +768,36 @@ mod tests {
             1
         );
         assert_eq!(storage.list_ongoing_incidents().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn selected_duplicate_channel_uses_its_occurrence_name() {
+        let calls = CallLog::default();
+        let configs = vec![
+            NotificationConfig::Webhook {
+                url: "https://hooks.example.com/first".to_string(),
+            },
+            NotificationConfig::Webhook {
+                url: "https://hooks.example.com/second".to_string(),
+            },
+        ];
+        let runtime = NotificationRuntime::new(
+            manager(&calls, false),
+            notification_channel_keys(&configs),
+            Duration::from_secs(60),
+            Duration::from_secs(3600),
+        );
+
+        let results = runtime.send_tests(Some("webhook:2")).await.unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].channel, "webhook:2");
+        assert!(results[0].success);
+        assert_eq!(count(&calls, "test:a").await, 0);
+        assert_eq!(count(&calls, "test:b").await, 1);
+
+        assert!(runtime.send_tests(Some("webhook:3")).await.is_none());
+        assert_eq!(count(&calls, "test:a").await, 0);
+        assert_eq!(count(&calls, "test:b").await, 1);
     }
 
     #[test]
