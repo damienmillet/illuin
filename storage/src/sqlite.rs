@@ -126,6 +126,30 @@ impl Storage for SqliteStorage {
         Ok(result)
     }
 
+    async fn get_monitor_state(&self, id: Uuid) -> anyhow::Result<Option<MonitorState>> {
+        let result = self
+            .conn
+            .call(move |conn| {
+                let mut stmt = conn.prepare("SELECT state FROM monitors WHERE id = ?1")?;
+                let mut rows = stmt.query(rusqlite::params![id.to_string()])?;
+                if let Some(row) = rows.next()? {
+                    let state: String = row.get(0)?;
+                    let state = match state.as_str() {
+                        "up" => MonitorState::Up,
+                        "down" => MonitorState::Down,
+                        "degraded" => MonitorState::Degraded,
+                        "maintenance" => MonitorState::Maintenance,
+                        _ => MonitorState::Up,
+                    };
+                    Ok(Some(state))
+                } else {
+                    Ok(None)
+                }
+            })
+            .await?;
+        Ok(result)
+    }
+
     async fn update_monitor(&self, monitor: &Monitor) -> anyhow::Result<()> {
         let monitor = monitor.clone();
         self.conn

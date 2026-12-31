@@ -4,6 +4,7 @@ pub mod api;
 pub mod dashboard;
 pub mod health;
 pub mod mcp;
+pub mod runtime;
 
 use axum::{
     http::{StatusCode, Uri},
@@ -12,6 +13,7 @@ use axum::{
 };
 use illuin_storage::Storage;
 use mcp::McpConfig;
+use runtime::MonitorRuntime;
 use serde_json::json;
 use std::sync::Arc;
 
@@ -21,6 +23,7 @@ pub struct AppState {
     pub storage: Arc<dyn Storage>,
     pub admin_token: Option<String>,
     pub mcp: McpConfig,
+    pub runtime: Arc<MonitorRuntime>,
 }
 
 /// Build the full application router.

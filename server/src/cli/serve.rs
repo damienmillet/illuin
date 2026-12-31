@@ -2,7 +2,7 @@ use anyhow::{anyhow, Context};
 use clap::Args;
 use illuin_core::{Config, MonitorEntry};
 use illuin_storage::{SqliteStorage, Storage};
-use illuin_web::{build_router, mcp::McpConfig, AppState};
+use illuin_web::{build_router, mcp::McpConfig, runtime::MonitorRuntime, AppState};
 use std::{path::Path, sync::Arc};
 use tracing_subscriber::EnvFilter;
 
@@ -66,14 +66,19 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
         );
     }
 
+    let storage: Arc<dyn Storage> = storage;
+    let runtime = Arc::new(MonitorRuntime::new(storage.clone()));
+    runtime.start().await?;
+
     let state = AppState {
-        storage: storage as Arc<dyn Storage>,
+        storage,
         admin_token: std::env::var("ILLUIN_ADMIN_TOKEN").ok().or_else(|| {
             config
                 .as_ref()
                 .and_then(|config| config.server.admin_token.clone())
         }),
         mcp: McpConfig::from_env(),
+        runtime: runtime.clone(),
     };
 
     let app = build_router(state);
@@ -102,6 +107,7 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
         .with_graceful_shutdown(shutdown_signal())
         .await?;
 
+    runtime.stop().await;
     tracing::info!("Illuin stopped");
     Ok(())
 }

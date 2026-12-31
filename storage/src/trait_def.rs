@@ -26,6 +26,8 @@ pub trait Storage: Send + Sync {
     /// List all monitors.
     async fn list_monitors(&self) -> anyhow::Result<Vec<Monitor>>;
 
+    async fn get_monitor_state(&self, id: Uuid) -> anyhow::Result<Option<MonitorState>>;
+
     /// Update an existing monitor.
     async fn update_monitor(&self, monitor: &Monitor) -> anyhow::Result<()>;
 
