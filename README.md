@@ -356,6 +356,7 @@ This script:
 - Downloads the correct binary for your architecture (x86_64 or aarch64)
 - Installs to `/usr/local/bin/illuin`
 - Creates config at `/etc/illuin/illuin.toml`
+- Generates `/etc/illuin/illuin.env` with random admin and MCP tokens
 - Creates data directory at `/var/lib/illuin/`
 - Creates a system user `illuin`
 - Installs and enables a systemd service
@@ -380,7 +381,7 @@ sudo systemctl enable --now illuin
 | Data (SQLite) | `/var/lib/illuin/illuin.db` |
 | Service | `/etc/systemd/system/illuin.service` |
 
-The systemd service loads `/etc/illuin/illuin.env` if present (the `-` prefix makes it optional). Use it for secrets such as tokens, then reload and restart:
+`illuin install` and `deploy/install.sh` generate `/etc/illuin/illuin.env` with random `ILLUIN_ADMIN_TOKEN`, `ILLUIN_MCP_TOKEN` and `ILLUIN_MCP_WRITE_TOKEN` values (permissions `0600`, existing file never overwritten). The systemd service loads this file if present (the `-` prefix makes it optional). After editing it manually, reload and restart:
 
 ```bash
 sudo systemctl daemon-reload

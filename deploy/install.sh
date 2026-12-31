@@ -75,9 +75,30 @@ interval_seconds = 60
 EOF
 fi
 
+# Create environment file with generated tokens if missing
+ENV_FILE="${CONFIG_DIR}/illuin.env"
+if [ ! -f "${ENV_FILE}" ]; then
+    echo "Creating environment file at ${ENV_FILE}..."
+    generate_token() {
+        if command -v openssl >/dev/null 2>&1; then
+            openssl rand -hex 32
+        else
+            head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'
+        fi
+    }
+    sudo tee "${ENV_FILE}" > /dev/null << EOF
+ILLUIN_ADMIN_TOKEN=$(generate_token)
+ILLUIN_MCP_TOKEN=$(generate_token)
+ILLUIN_MCP_WRITE_TOKEN=$(generate_token)
+EOF
+    sudo chmod 600 "${ENV_FILE}"
+    sudo chown illuin:illuin "${ENV_FILE}"
+fi
+
 echo ""
 echo "Illuin installed successfully!"
 echo "Config: ${CONFIG_DIR}/illuin.toml"
+echo "Env:    ${ENV_FILE}"
 echo "Data:   ${STATE_DIR}/"
 echo ""
 echo "Next steps:"

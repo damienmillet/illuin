@@ -1,6 +1,7 @@
 use clap::Args;
 use std::path::Path;
 use std::process::Command;
+use uuid::Uuid;
 
 #[derive(Args, Debug)]
 pub struct InstallArgs {
@@ -93,6 +94,10 @@ url = "https://example.com"
 interval_seconds = 60
 "#;
 
+fn generate_token() -> String {
+    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
+}
+
 pub fn run(args: InstallArgs) -> anyhow::Result<()> {
     if !cfg!(target_os = "linux") {
         anyhow::bail!("install is only supported on Linux");
@@ -154,6 +159,27 @@ pub fn run(args: InstallArgs) -> anyhow::Result<()> {
         }
     }
 
+    // Create environment file with generated tokens
+    let env_path = config_dir.join("illuin.env");
+    if !env_path.exists() {
+        let admin_token = generate_token();
+        let mcp_token = generate_token();
+        let mcp_write_token = generate_token();
+        println!("Creating environment file at {}...", env_path.display());
+        let env_content = format!(
+            "ILLUIN_ADMIN_TOKEN={admin_token}\nILLUIN_MCP_TOKEN={mcp_token}\nILLUIN_MCP_WRITE_TOKEN={mcp_write_token}\n"
+        );
+        std::fs::write(&env_path, env_content)?;
+        set_permissions(&env_path, 0o600)?;
+        if !args.no_user {
+            set_ownership(&env_path, "illuin", "illuin")?;
+        }
+        println!("Generated tokens (shown once, store them safely):");
+        println!("  ILLUIN_ADMIN_TOKEN={admin_token}");
+        println!("  ILLUIN_MCP_TOKEN={mcp_token}");
+        println!("  ILLUIN_MCP_WRITE_TOKEN={mcp_write_token}");
+    }
+
     // Install systemd service
     if !args.no_service {
         install_systemd_service(install_dir, config_dir, state_dir)?;
@@ -163,6 +189,7 @@ pub fn run(args: InstallArgs) -> anyhow::Result<()> {
     println!("Illuin installed successfully!");
     println!("  Binary: {}", target_binary.display());
     println!("  Config: {}", config_path.display());
+    println!("  Env:    {}", env_path.display());
     println!("  Data:   {}/", state_dir.display());
     println!();
     println!("Next steps:");
@@ -256,4 +283,21 @@ fn install_systemd_service(
     Command::new("systemctl").arg("daemon-reload").status()?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::generate_token;
+
+    #[test]
+    fn generated_token_is_64_hex_chars() {
+        let token = generate_token();
+        assert_eq!(token.len(), 64);
+        assert!(token.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn generated_tokens_are_unique() {
+        assert_ne!(generate_token(), generate_token());
+    }
 }
