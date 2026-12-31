@@ -19,6 +19,7 @@ Self-hosted uptime monitor and status pages in Rust. A single static binary, zer
 - **ICMP ping** — multi-packet with loss tolerance
 - **Push/heartbeat monitoring** — inbound cron pings with missed-heartbeat incidents
 - **DNS monitoring** — A, AAAA, CNAME, and TXT resolution with expected-value assertions
+- **TLS certificate monitoring** — chain/hostname validation and configurable expiration alerts
 - **SQLite embedded** — WAL mode, zero configuration
 - **REST API** — everything controllable via API
 - **MCP server** — scoped monitoring tools for AI agents over Streamable HTTP
@@ -148,6 +149,15 @@ record_type = "A"
 expected_value = "192.0.2.1"
 interval_seconds = 30
 timeout_seconds = 5
+
+[[monitors]]
+name = "Website Certificate"
+type = "tls"
+host = "example.com"
+port = 443
+warning_days = 21
+interval_seconds = 3600
+timeout_seconds = 10
 ```
 
 ### Environment Variables
@@ -166,6 +176,14 @@ timeout_seconds = 5
 | `ILLUIN_MCP_ALLOWED_HOSTS` | Comma-separated Host values accepted by MCP | `localhost,127.0.0.1,::1` |
 | `ILLUIN_MCP_ALLOWED_ORIGINS` | Comma-separated Origin values accepted by MCP | none |
 | `RUST_LOG` | Log level | `info` |
+
+## TLS Certificate Monitors
+
+TLS monitors connect to `host` and `port` without a URL scheme, validate the certificate chain and hostname, and inspect the leaf certificate's expiration date. Chain validation uses the Mozilla roots embedded through `webpki-roots`; custom CA management is not currently exposed.
+
+`warning_days` controls the early-expiration threshold and defaults to `21`. Set it to `0` to disable the early-warning state. A valid certificate outside the threshold is `Up`. A valid certificate inside the threshold is `Degraded` after the configured `retries` threshold and creates a deduplicated incident with the `ssl` cause. Expired certificates, invalid chains, hostname mismatches, and other TLS failures are `Down`; connection or handshake timeouts use the `timeout` cause. A later valid check outside the threshold resolves the incident and restores `Up`.
+
+The check result includes `expiration_seconds` and `warning_days` in its details. The desired `Degraded` state is persisted with the check details, so incident escalation and recovery continue to use the existing runtime and SQLite storage.
 
 ## DNS Monitors
 

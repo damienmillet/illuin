@@ -69,3 +69,12 @@ record_type = "A"
 expected_value = "192.0.2.1"
 interval_seconds = 30
 timeout_seconds = 5
+
+[[monitors]]
+name = "Website Certificate"
+type = "tls"
+host = "example.com"
+port = 443
+warning_days = 21
+interval_seconds = 3600
+timeout_seconds = 10
