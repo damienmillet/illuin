@@ -3,12 +3,14 @@
 //! Uses tokio-rusqlite for async access. All operations are executed
 //! sequentially on a single connection task to avoid concurrent write issues.
 
+mod aggregates;
+
 use crate::migrations::MIGRATIONS;
 use crate::trait_def::{PushTokenRecord, Storage};
 use async_trait::async_trait;
 use illuin_core::{
-    is_supported_latency_period, CheckDetails, CheckResult, Incident, IncidentCause,
-    LatencySummary, Monitor, MonitorConfig, MonitorState, MonitorType, UptimeSummary,
+    CheckDetails, CheckResult, HourlyAggregate, Incident, IncidentCause, LatencySummary, Monitor,
+    MonitorConfig, MonitorState, MonitorType, RetentionReport, UptimeSummary,
 };
 use std::path::Path;
 use std::str::FromStr;
@@ -48,50 +50,6 @@ impl SqliteStorage {
     /// Create an in-memory SQLite storage (for testing).
     pub async fn new_in_memory() -> anyhow::Result<Self> {
         Self::new(":memory:").await
-    }
-
-    async fn get_latency_summary_at(
-        &self,
-        monitor_id: Uuid,
-        period_hours: u32,
-        end: jiff::Timestamp,
-    ) -> anyhow::Result<LatencySummary> {
-        if !is_supported_latency_period(period_hours) {
-            anyhow::bail!("unsupported latency period: {period_hours} hours");
-        }
-        let start = end.checked_sub(std::time::Duration::from_secs(
-            u64::from(period_hours).saturating_mul(3600),
-        ))?;
-        let monitor_key = monitor_id.to_string();
-        let result = self
-            .conn
-            .call(move |conn| {
-                let mut stmt = conn.prepare(
-                    "SELECT latency_ms, timestamp FROM checks WHERE monitor_id = ?1 AND success = 1",
-                )?;
-                let rows = stmt.query_map(rusqlite::params![monitor_key], |row| {
-                    let latency_ms: i64 = row.get(0)?;
-                    let timestamp: String = row.get(1)?;
-                    let timestamp = timestamp
-                        .parse::<jiff::Timestamp>()
-                        .map_err(serde_err)?;
-                    Ok((latency_ms, timestamp))
-                })?;
-                let mut latencies = Vec::new();
-                for row in rows {
-                    let (latency_ms, timestamp) = row?;
-                    if timestamp >= start && timestamp < end {
-                        latencies.push(latency_ms.max(0) as u64);
-                    }
-                }
-                Ok(LatencySummary::from_latencies(
-                    monitor_id,
-                    period_hours,
-                    latencies,
-                ))
-            })
-            .await?;
-        Ok(result)
     }
 }
 
@@ -367,17 +325,23 @@ impl Storage for SqliteStorage {
     }
 
     async fn purge_old_checks(&self, older_than_days: u32) -> anyhow::Result<u64> {
-        let result = self
-            .conn
-            .call(move |conn| {
-                let count = conn.execute(
-                    "DELETE FROM checks WHERE timestamp < datetime('now', ?1)",
-                    rusqlite::params![format!("-{older_than_days} days")],
-                )?;
-                Ok(count)
-            })
-            .await?;
-        Ok(result as u64)
+        self.purge_old_checks_at(older_than_days, jiff::Timestamp::now())
+            .await
+    }
+
+    async fn enforce_retention(
+        &self,
+        retention_days: u32,
+        now: jiff::Timestamp,
+    ) -> anyhow::Result<RetentionReport> {
+        self.enforce_retention_at(retention_days, now).await
+    }
+
+    async fn list_hourly_aggregates(
+        &self,
+        monitor_id: Uuid,
+    ) -> anyhow::Result<Vec<HourlyAggregate>> {
+        self.list_hourly_aggregates(monitor_id).await
     }
 
     async fn create_incident(&self, incident: &Incident) -> anyhow::Result<()> {
@@ -498,41 +462,8 @@ impl Storage for SqliteStorage {
         monitor_id: Uuid,
         period_hours: u32,
     ) -> anyhow::Result<UptimeSummary> {
-        let result = self
-            .conn
-            .call(move |conn| {
-                let (total, successful): (i64, i64) = conn.query_row(
-                    "SELECT COUNT(*), COALESCE(SUM(success), 0) FROM checks WHERE monitor_id = ?1 AND timestamp > datetime('now', ?2)",
-                    rusqlite::params![monitor_id.to_string(), format!("-{period_hours} hours")],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )?;
-
-                let incident_count: i64 = conn.query_row(
-                    "SELECT COUNT(*) FROM incidents WHERE monitor_id = ?1 AND started_at > datetime('now', ?2)",
-                    rusqlite::params![monitor_id.to_string(), format!("-{period_hours} hours")],
-                    |row| row.get(0),
-                )?;
-
-                let total = total as u64;
-                let successful = successful as u64;
-                let uptime_percent = if total > 0 {
-                    (successful as f64 / total as f64) * 100.0
-                } else {
-                    100.0
-                };
-
-                Ok(UptimeSummary {
-                    monitor_id,
-                    period_hours,
-                    uptime_percent,
-                    total_checks: total,
-                    successful_checks: successful,
-                    incident_count: incident_count as u32,
-                    total_downtime_seconds: 0,
-                })
-            })
-            .await?;
-        Ok(result)
+        self.get_uptime_summary_at(monitor_id, period_hours, jiff::Timestamp::now())
+            .await
     }
 
     async fn get_latency_summary(
@@ -671,6 +602,7 @@ fn row_to_incident(row: &rusqlite::Row) -> rusqlite::Result<Incident> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
     fn push_monitor() -> Monitor {
         Monitor {
@@ -702,6 +634,16 @@ mod tests {
             cause: None,
             details: CheckDetails::default(),
         }
+    }
+
+    fn uptime_values(summary: UptimeSummary) -> (u64, u64, u32, u64, u64) {
+        (
+            summary.total_checks,
+            summary.successful_checks,
+            summary.incident_count,
+            summary.total_downtime_seconds,
+            summary.uptime_percent.to_bits(),
+        )
     }
 
     #[tokio::test]
@@ -866,5 +808,130 @@ mod tests {
         assert_eq!(summary.sample_count, 3);
         assert_eq!(summary.p50_ms, Some(15));
         assert_eq!(summary.p95_ms, Some(20));
+    }
+
+    #[tokio::test]
+    async fn retention_preserves_uptime_and_reports_reduced_latency_coverage() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        storage.migrate().await.unwrap();
+        let monitor = push_monitor();
+        storage.create_monitor(&monitor).await.unwrap();
+        let now = "2026-01-31T12:30:00Z".parse::<jiff::Timestamp>().unwrap();
+        for (timestamp, success, latency) in [
+            ("2026-01-29T10:00:00Z", true, 100),
+            ("2026-01-29T10:05:00Z", true, 300),
+            ("2026-01-29T10:10:00Z", false, 999),
+            ("2026-01-30T13:00:00Z", true, 200),
+            ("2026-01-31T12:15:00Z", true, 300),
+        ] {
+            storage
+                .record_check(&check_at(
+                    monitor.id,
+                    timestamp.parse().unwrap(),
+                    success,
+                    latency,
+                ))
+                .await
+                .unwrap();
+        }
+        let mut incident = Incident::new(
+            monitor.id,
+            IncidentCause::Timeout,
+            "controlled downtime".to_string(),
+        );
+        incident.started_at = "2026-01-29T09:00:00Z".parse().unwrap();
+        incident.resolved_at = Some("2026-01-29T11:00:00Z".parse().unwrap());
+        incident.state = MonitorState::Up;
+        storage.create_incident(&incident).await.unwrap();
+
+        let mut before = HashMap::new();
+        for period in illuin_core::LATENCY_PERIODS_HOURS {
+            before.insert(
+                period,
+                uptime_values(
+                    storage
+                        .get_uptime_summary_at(monitor.id, period, now)
+                        .await
+                        .unwrap(),
+                ),
+            );
+        }
+        let latency_before = storage
+            .get_latency_summary_at(monitor.id, 168, now)
+            .await
+            .unwrap();
+        assert_eq!(latency_before.sample_count, 4);
+
+        let report = storage.enforce_retention_at(1, now).await.unwrap();
+
+        assert_eq!(report.aggregated_hours, 2);
+        assert_eq!(report.purged_checks, 3);
+        assert_eq!(storage.get_checks(monitor.id, 10).await.unwrap().len(), 2);
+        let aggregates = storage.list_hourly_aggregates(monitor.id).await.unwrap();
+        assert_eq!(aggregates.len(), 2);
+        assert_eq!(aggregates[0].total_checks, 3);
+        assert_eq!(aggregates[0].successful_checks, 2);
+        assert_eq!(aggregates[0].downtime_seconds, 3600);
+        assert_eq!(aggregates[0].latency_sample_count, 2);
+        assert_eq!(aggregates[0].latency_average_ms, Some(200));
+
+        for period in illuin_core::LATENCY_PERIODS_HOURS {
+            let after = storage
+                .get_uptime_summary_at(monitor.id, period, now)
+                .await
+                .unwrap();
+            assert_eq!(uptime_values(after), before[&period], "period {period}");
+        }
+        let latency_after = storage
+            .get_latency_summary_at(monitor.id, 168, now)
+            .await
+            .unwrap();
+        assert_eq!(latency_after.sample_count, 3);
+        assert_eq!(latency_after.p50_ms, Some(200));
+        assert_eq!(latency_after.p95_ms, Some(300));
+
+        let second = storage.enforce_retention_at(1, now).await.unwrap();
+        assert_eq!(second.aggregated_hours, 0);
+        assert_eq!(second.purged_checks, 0);
+        assert_eq!(
+            storage
+                .list_hourly_aggregates(monitor.id)
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(storage.enforce_retention_at(0, now).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn retention_uses_exact_day_boundaries() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        storage.migrate().await.unwrap();
+        let monitor = push_monitor();
+        storage.create_monitor(&monitor).await.unwrap();
+        let now = "2026-01-31T12:30:00Z".parse::<jiff::Timestamp>().unwrap();
+        for timestamp in [
+            "2026-01-30T12:29:59.999999999Z",
+            "2026-01-30T12:30:00Z",
+            "2026-01-31T12:00:00Z",
+        ] {
+            storage
+                .record_check(&check_at(monitor.id, timestamp.parse().unwrap(), true, 10))
+                .await
+                .unwrap();
+        }
+
+        let report = storage.enforce_retention_at(1, now).await.unwrap();
+
+        assert_eq!(report.purged_checks, 1);
+        let remaining = storage.get_checks(monitor.id, 10).await.unwrap();
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining
+            .iter()
+            .any(|check| check.timestamp == "2026-01-30T12:30:00Z".parse().unwrap()));
+        assert!(remaining
+            .iter()
+            .any(|check| check.timestamp == "2026-01-31T12:00:00Z".parse().unwrap()));
     }
 }

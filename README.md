@@ -190,9 +190,9 @@ A phase that did not run is `null`, not zero. Fast local phases can legitimately
 
 ## Latency Percentiles
 
-Latency summaries use successful checks only and preserve `latency_ms` units as milliseconds. For a sorted sample of `N` latencies, Illuin uses the nearest-rank method: the p50 and p95 values are at ranks `ceil(0.50 × N)` and `ceil(0.95 × N)`, respectively, using one-based ranks. Failed checks are excluded and existing uptime calculations are unchanged.
+Latency summaries use successful checks only and preserve `latency_ms` units as milliseconds. For a sorted sample of `N` latencies, Illuin uses the nearest-rank method: the p50 and p95 values are at ranks `ceil(0.50 × N)` and `ceil(0.95 × N)`, respectively, using one-based ranks. Failed checks are excluded from latency samples.
 
-Supported periods are 24 hours (`24`), 7 days (`168`), 30 days (`720`), and 90 days (`2160`). Each period uses an explicit UTC `[start, end)` boundary. If no successful checks exist, `sample_count` is `0` and both percentiles are `null`. Percentiles are calculated from retained raw checks, not from pre-aggregated history.
+Supported periods are 24 hours (`24`), 7 days (`168`), 30 days (`720`), and 90 days (`2160`). Each period uses an explicit UTC `[start, end)` boundary. If no successful checks exist, `sample_count` is `0` and both percentiles are `null`. Raw samples are used for unaggregated and partial-boundary hours. Once a full hour is aggregated, its arithmetic mean latency (rounded down to a whole millisecond) contributes one sample instead of its original raw samples, so `sample_count` and percentile granularity honestly decrease after aggregation and raw-data purge.
 
 ```bash
 curl http://localhost:8080/api/monitors/<monitor-id>/latency?period_hours=168 \
@@ -212,6 +212,16 @@ The period defaults to `24`; unsupported periods return `400`, and an unknown mo
 ```
 
 For the four standard periods, the existing MCP `get_uptime` tool also includes a `latency` object with these fields. Other existing uptime periods keep their previous response shape.
+
+## Retention and Hourly Aggregates
+
+`database.retention_days` defaults to `90` and is validated at startup. Illuin enforces retention immediately at startup and then hourly. Each run aggregates completed UTC hours before deleting raw checks older than the exact retention cutoff; a check exactly at the cutoff is retained. Aggregate writes are idempotent per monitor and hour, including across restarts.
+
+Uptime summaries use hour-aligned UTC windows ending at the next hour boundary. Completed hours use their aggregate when present and raw checks otherwise, while the current partial hour always uses raw checks. This keeps check counts and success ratios consistent before and after raw-data purge. Incident history remains the source of truth for `total_downtime_seconds`, including ongoing incidents.
+
+Hourly rows preserve check counts, successful counts, incident downtime, the original successful-latency sample count, and average latency. Latency percentiles use one average sample per fully aggregated hour, as described above; they do not claim to reconstruct the original raw distribution after purge.
+
+Enforcement scans the retained checks and incidents in one SQLite writer transaction, so retention bounds the scan size but large databases still incur hourly I/O. Completed-hour aggregates are immutable: late-arriving checks for an hour that was already aggregated do not modify that hour's row.
 
 ## TLS Certificate Monitors
 

@@ -73,5 +73,21 @@ CREATE TABLE IF NOT EXISTS push_tokens (
 );
 "#;
 
+pub const MIGRATION_3: &str = r#"
+CREATE TABLE IF NOT EXISTS hourly_aggregates (
+    monitor_id TEXT NOT NULL REFERENCES monitors(id) ON DELETE CASCADE,
+    hour_start TEXT NOT NULL,
+    total_checks INTEGER NOT NULL,
+    successful_checks INTEGER NOT NULL,
+    downtime_seconds INTEGER NOT NULL,
+    latency_sample_count INTEGER NOT NULL,
+    latency_average_ms INTEGER,
+    PRIMARY KEY (monitor_id, hour_start)
+);
+
+CREATE INDEX IF NOT EXISTS idx_hourly_aggregates_hour
+ON hourly_aggregates(hour_start);
+"#;
+
 /// All migrations in order.
-pub const MIGRATIONS: &[&str] = &[MIGRATION_1, MIGRATION_2];
+pub const MIGRATIONS: &[&str] = &[MIGRATION_1, MIGRATION_2, MIGRATION_3];
