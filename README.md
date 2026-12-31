@@ -157,11 +157,117 @@ All API endpoints require `Authorization: Bearer <token>` header when `ILLUIN_AD
 | `GET` | `/healthz` | Liveness probe |
 | `GET` | `/readyz` | Readiness probe |
 
+## CLI
+
+Illuin ships as a single binary with built-in subcommands:
+
+```bash
+illuin              # Start the server (default)
+illuin serve        # Start the server (explicit)
+illuin install      # Install as a systemd service (Linux, requires root)
+illuin upgrade      # Upgrade to the latest release (Linux, requires root)
+illuin uninstall    # Remove the systemd service (Linux, requires root)
+illuin --version    # Show version
+illuin --help       # Show help
+```
+
+### `illuin serve`
+
+Start the monitoring server. Options can be set via flags or environment variables:
+
+```bash
+illuin serve --host 0.0.0.0 --port 8080 --database /var/lib/illuin/illuin.db
+```
+
+| Flag | Environment Variable | Default |
+|------|---------------------|---------|
+| `--host` | `ILLUIN_HOST` | `127.0.0.1` |
+| `--port` | `ILLUIN_PORT` | `8080` |
+| `--database` | `ILLUIN_DATABASE` | `illuin.db` |
+| `--config` | — | `illuin.toml` |
+
+### `illuin install` (Linux)
+
+Install Illuin as a systemd service. Must be run as root:
+
+```bash
+sudo illuin install
+```
+
+This command:
+- Copies the binary to `/usr/local/bin/illuin`
+- Creates a system user `illuin`
+- Creates config directory `/etc/illuin/` with a default `illuin.toml`
+- Creates data directory `/var/lib/illuin/`
+- Grants `CAP_NET_RAW` capability for ICMP ping
+- Installs a hardened systemd service at `/etc/systemd/system/illuin.service`
+
+Options:
+
+```bash
+sudo illuin install --install-dir /usr/local/bin \
+                    --config-dir /etc/illuin \
+                    --state-dir /var/lib/illuin \
+                    --no-service \
+                    --no-user \
+                    --no-capabilities
+```
+
+After installation:
+
+```bash
+sudo systemctl enable --now illuin
+```
+
+### `illuin upgrade` (Linux)
+
+Upgrade to the latest GitHub release for your architecture. Must be run as root:
+
+```bash
+sudo illuin upgrade
+```
+
+This command:
+- Detects your architecture (x86_64 or aarch64)
+- Fetches the latest release from GitHub
+- Downloads the correct binary
+- Stops the service, backs up the old binary, installs the new one
+- Re-applies capabilities and restarts the service
+
+Options:
+
+```bash
+sudo illuin upgrade --version v0.2.0   # Upgrade to a specific version
+sudo illuin upgrade --no-restart        # Don't restart the service
+```
+
+### `illuin uninstall` (Linux)
+
+Remove the Illuin service and binary. Must be run as root:
+
+```bash
+sudo illuin uninstall          # Keep config and data
+sudo illuin uninstall --purge  # Also remove config, data, and user
+sudo illuin uninstall --yes    # Skip confirmation prompt
+```
+
 ## Installation
 
 ### Linux
 
-#### Automated install (recommended)
+#### Using the CLI (recommended)
+
+```bash
+# Download the binary first
+curl -L https://github.com/damienmillet/illuin/releases/latest/download/illuin-x86_64-unknown-linux-musl -o illuin
+chmod +x illuin
+
+# Install as a service
+sudo ./illuin install
+sudo systemctl enable --now illuin
+```
+
+#### Automated install script
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/damienmillet/illuin/main/deploy/install.sh | sh
