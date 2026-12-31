@@ -134,8 +134,8 @@ async fn create_monitor(
     }
 
     state
-        .storage
-        .create_monitor(&monitor)
+        .runtime
+        .create_monitor(monitor.clone())
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
@@ -153,10 +153,14 @@ async fn update_monitor(
     if monitor.id != id {
         return Err(StatusCode::BAD_REQUEST);
     }
+    if let Err(errors) = monitor.validate() {
+        tracing::warn!("Monitor validation failed: {:?}", errors);
+        return Err(StatusCode::BAD_REQUEST);
+    }
 
     state
-        .storage
-        .update_monitor(&monitor)
+        .runtime
+        .update_monitor(monitor.clone())
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
@@ -170,7 +174,7 @@ async fn delete_monitor(
 ) -> Result<StatusCode, StatusCode> {
     verify_token(&headers, &state)?;
     state
-        .storage
+        .runtime
         .delete_monitor(id)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -184,7 +188,7 @@ async fn pause_monitor(
 ) -> Result<StatusCode, StatusCode> {
     verify_token(&headers, &state)?;
     state
-        .storage
+        .runtime
         .set_monitor_state(id, MonitorState::Maintenance)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -198,7 +202,7 @@ async fn resume_monitor(
 ) -> Result<StatusCode, StatusCode> {
     verify_token(&headers, &state)?;
     state
-        .storage
+        .runtime
         .set_monitor_state(id, MonitorState::Up)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -209,16 +213,13 @@ async fn run_check(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(id): Path<Uuid>,
-) -> Result<StatusCode, StatusCode> {
+) -> Result<(StatusCode, Json<illuin_core::CheckResult>), StatusCode> {
     verify_token(&headers, &state)?;
-    // Manual check trigger - implementation depends on scheduler integration
-    let _ = state
-        .storage
-        .get_monitor(id)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    Ok(StatusCode::ACCEPTED)
+    match state.runtime.run_now(id).await {
+        Ok(Some(result)) => Ok((StatusCode::OK, Json(result))),
+        Ok(None) => Err(StatusCode::NOT_FOUND),
+        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
+    }
 }
 
 #[derive(Serialize)]

@@ -1,5 +1,6 @@
 //! Core domain types: Monitor, Check, Incident, State.
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use uuid::Uuid;
@@ -216,7 +217,7 @@ impl Monitor {
 }
 
 /// Monitor-type-specific configuration.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum MonitorConfig {
     Http {

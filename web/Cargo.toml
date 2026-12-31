@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 illuin-core = { path = "../core" }
+illuin-checker = { path = "../checker" }
 illuin-storage = { path = "../storage" }
 tokio.workspace = true
 tracing.workspace = true
@@ -15,7 +16,17 @@ anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 axum = "0.8"
-tower = "0.5"
+tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["cors", "trace"] }
 uuid.workspace = true
 jiff.workspace = true
+rmcp = { version = "3.17.1", default-features = false, features = ["macros", "transport-streamable-http-server"] }
+schemars = "1"
+subtle = "2"
+url = "2"
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
+reqwest.workspace = true
+
+[dev-dependencies]
+rand = "0.10"
+rsa = "0.10"

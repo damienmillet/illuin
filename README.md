@@ -19,6 +19,7 @@ Self-hosted uptime monitor and status pages in Rust. A single static binary, zer
 - **ICMP ping** — multi-packet with loss tolerance
 - **SQLite embedded** — WAL mode, zero configuration
 - **REST API** — everything controllable via API
+- **MCP server** — scoped monitoring tools for AI agents over Streamable HTTP
 - **Dashboard** — server-rendered UI with HTMX, dark mode
 - **Notifications** — webhook, Discord, Slack, ntfy
 - **Anti-false-positives** — retry thresholds, deduplicated alerts
@@ -135,6 +136,14 @@ loss_tolerance_percent = 30
 | `ILLUIN_HOST` | Server bind address | `127.0.0.1` |
 | `ILLUIN_PORT` | Server port | `8080` |
 | `ILLUIN_ADMIN_TOKEN` | Bearer token for API auth | none |
+| `ILLUIN_MCP_TOKEN` | Dedicated read-only bearer token for MCP | none (MCP rejects requests) |
+| `ILLUIN_MCP_WRITE_TOKEN` | Dedicated read/write bearer token for MCP | none (write tools reject requests) |
+| `ILLUIN_MCP_OIDC_ISSUER` | Expected OIDC issuer for OAuth2 access tokens | none |
+| `ILLUIN_MCP_OAUTH_AUDIENCE` | Required audience for OAuth2 access tokens | none |
+| `ILLUIN_MCP_OIDC_JWKS_URI` | JWKS endpoint used to verify OAuth2 signatures | none |
+| `ILLUIN_MCP_OAUTH_RESOURCE_URL` | Public MCP resource URL advertised in OAuth metadata | OAuth audience |
+| `ILLUIN_MCP_ALLOWED_HOSTS` | Comma-separated Host values accepted by MCP | `localhost,127.0.0.1,::1` |
+| `ILLUIN_MCP_ALLOWED_ORIGINS` | Comma-separated Origin values accepted by MCP | none |
 | `RUST_LOG` | Log level | `info` |
 
 ## API
@@ -154,7 +163,7 @@ Unknown routes return `404 Not Found`: a JSON body `{"error": "not found", "path
 | `DELETE` | `/api/monitors/{id}` | Delete a monitor |
 | `POST` | `/api/monitors/{id}/pause` | Pause a monitor |
 | `POST` | `/api/monitors/{id}/resume` | Resume a monitor |
-| `POST` | `/api/monitors/{id}/check` | Trigger a manual check |
+| `POST` | `/api/monitors/{id}/check` | Run a manual check and return its result |
 
 ### Status
 
@@ -164,6 +173,66 @@ Unknown routes return `404 Not Found`: a JSON body `{"error": "not found", "path
 | `GET` | `/api/incidents` | List ongoing incidents |
 | `GET` | `/healthz` | Liveness probe |
 | `GET` | `/readyz` | Readiness probe |
+
+## MCP
+
+Illuin exposes a stateless Model Context Protocol server over Streamable HTTP at `POST /mcp`. Every request, including `initialize` and `tools/list`, requires a dedicated token:
+
+```text
+Authorization: Bearer <ILLUIN_MCP_TOKEN or ILLUIN_MCP_WRITE_TOKEN>
+```
+
+The admin API token is not accepted. If neither MCP token matches, MCP returns `401 Unauthorized`. `ILLUIN_MCP_TOKEN` is read-only; write tools require `ILLUIN_MCP_WRITE_TOKEN` and return `403 Forbidden` with the read-only token. Use long random tokens, keep them out of URLs and logs, and serve MCP over HTTPS.
+
+Available read-only tools:
+
+- `list_monitors`
+- `get_monitor`
+- `global_status`
+- `list_incidents`
+- `get_checks`
+- `get_uptime`
+
+Write tools available with `ILLUIN_MCP_WRITE_TOKEN`:
+
+- `create_monitor`
+- `update_monitor`
+- `delete_monitor`
+- `pause_monitor`
+- `resume_monitor`
+- `run_check`
+
+MCP responses redact basic-auth credentials, custom headers, URL credentials, and matching secret values. Manual checks executed through MCP or REST use the same runtime and persist their results before responding.
+
+### OAuth2/OIDC
+
+OAuth2 is enabled when `ILLUIN_MCP_OIDC_ISSUER`, `ILLUIN_MCP_OAUTH_AUDIENCE`, and `ILLUIN_MCP_OIDC_JWKS_URI` are all set. Illuin acts as an OAuth2 resource server: the external identity provider handles client registration, authorization, PKCE, consent, and token issuance.
+
+```bash
+export ILLUIN_MCP_OIDC_ISSUER="https://id.example.com"
+export ILLUIN_MCP_OAUTH_AUDIENCE="https://illuin.example.com/mcp"
+export ILLUIN_MCP_OIDC_JWKS_URI="https://id.example.com/jwks"
+# Optional when the resource URL differs from the audience:
+export ILLUIN_MCP_OAUTH_RESOURCE_URL="https://illuin.example.com/mcp"
+```
+
+Illuin accepts RS256 access tokens only and validates their signature, issuer, audience, expiration, and not-before claims. JWKS responses are cached for five minutes. ID tokens and tokens without an MCP scope are rejected.
+
+- `mcp:read` allows read tools.
+- `mcp:write` allows read and write tools.
+
+Static MCP tokens can remain configured alongside OAuth2. Protected Resource Metadata is available at `GET /.well-known/oauth-protected-resource/mcp`, and 401/403 responses include the metadata URL and required scope. HTTPS is required except for loopback development URLs.
+
+For a remote agent, set `ILLUIN_MCP_ALLOWED_HOSTS` to the comma-separated public Host values used to reach Illuin. The SDK rejects other Host values to prevent DNS-rebinding attacks. If the client sends an `Origin` header, set `ILLUIN_MCP_ALLOWED_ORIGINS` to the comma-separated allowed origins.
+
+```bash
+export ILLUIN_MCP_TOKEN="replace-with-a-long-random-read-token"
+export ILLUIN_MCP_WRITE_TOKEN="replace-with-a-different-long-random-write-token"
+export ILLUIN_MCP_ALLOWED_HOSTS="illuin.example.com"
+export ILLUIN_MCP_ALLOWED_ORIGINS="https://agent.example.com"
+```
+
+The MCP endpoint uses the same server and port as the REST API and dashboard; no additional process or port is required.
 
 ## CLI
 

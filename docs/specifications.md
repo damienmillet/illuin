@@ -130,7 +130,10 @@ Each feature is traced back to its competing origin and prioritized by milestone
 | Badges + metrics exposed in JSON | hora | M1 |
 | One-shot CI: `check` command-line, non-zero exit code if down | kuma-rs (unique) | M1 |
 | Doctor: environment diagnostic (IPv6, ICMP socket, DNS, port, database) | hora (unique) | M1 |
-| Terraform provider, MCP server | Uptimepage (unique) | out of scope v1 |
+| Terraform provider | Uptimepage (unique) | out of scope v1 |
+| MCP server: read-only tools with dedicated bearer token | Uptimepage (unique) | M1 |
+| MCP server: scoped write tools and manual checks | Uptimepage (unique) | M1 |
+| MCP server: OAuth2/OIDC resource-server support | Uptimepage (unique) | M2 |
 
 ### 3.8 Accounts and Roles
 
@@ -229,8 +232,8 @@ Each feature is traced back to its competing origin and prioritized by milestone
 | Milestone | Content | Estimated Duration |
 |---|---|---|
 | **M0 — MVP** | HTTP/TCP/ICMP, TOML + UI, states + incidents, SQLite WAL, full REST API, **full clickable dashboard (CRUD)**, webhook Discord/Slack/ntfy alerts, anti-false-positives, static binary + systemd unit, CI + first public release | 3 to 4 weeks |
-| **M1 — Adoptable** | Push/heartbeat, DNS, TLS expiration, email/Telegram, public status page + SVG badges, maintenance, roles, Kuma import, aggregates + retention, `/healthz`, doctor, CLI `check` | 2 months |
-| **M2 — Team** | Pingwarden-style advanced checks (STARTTLS, DB, UDP, gRPC, NTP), OIDC, status subscribers, remote agents, Postgres backend + HA | 3 months and beyond |
+| **M1 — Adoptable** | Push/heartbeat, DNS, TLS expiration, email/Telegram, public status page + SVG badges, maintenance, roles, Kuma import, aggregates + retention, `/healthz`, doctor, CLI `check`, read-only MCP + scoped MCP writes | 2 months |
+| **M2 — Team** | Pingwarden-style advanced checks (STARTTLS, DB, UDP, gRPC, NTP), OIDC + MCP OAuth2/OIDC resource-server support, status subscribers, remote agents, Postgres backend + HA | 3 months and beyond |
 
 ## 7. Acceptance Criteria (M0)
 
