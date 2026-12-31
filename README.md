@@ -23,14 +23,14 @@ Self-hosted uptime monitor and status pages in Rust. A single static binary, zer
 
 ## Quick Start
 
+### Linux (x86_64 / ARM64)
+
 ```bash
-# Download the binary for your platform
+# Download the static binary for your platform
 # Linux x86_64:
 curl -L https://github.com/damienmillet/illuin/releases/latest/download/illuin-x86_64-unknown-linux-musl -o illuin
 # Linux ARM64 (Raspberry Pi 5, etc.):
 # curl -L https://github.com/damienmillet/illuin/releases/latest/download/illuin-aarch64-unknown-linux-musl -o illuin
-# macOS Apple Silicon:
-# curl -L https://github.com/damienmillet/illuin/releases/latest/download/illuin-aarch64-apple-darwin -o illuin
 
 chmod +x illuin
 
@@ -50,7 +50,32 @@ EOF
 ./illuin
 ```
 
+### macOS (Apple Silicon)
+
+```bash
+# Download the binary (dynamically linked, requires macOS 11+)
+curl -L https://github.com/damienmillet/illuin/releases/latest/download/illuin-aarch64-apple-darwin -o illuin
+chmod +x illuin
+
+# Create a config file (same format as Linux)
+cat > illuin.toml << 'EOF'
+[server]
+port = 8080
+
+[[monitors]]
+name = "My Website"
+type = "http"
+url = "https://example.com"
+interval_seconds = 60
+EOF
+
+# Run
+./illuin
+```
+
 Open http://localhost:8080 to access the dashboard.
+
+> **Note:** The macOS binary is dynamically linked. The Linux binaries are fully static (musl).
 
 ## Configuration
 
@@ -134,22 +159,70 @@ All API endpoints require `Authorization: Bearer <token>` header when `ILLUIN_AD
 
 ## Installation
 
-### systemd (recommended)
+### Linux
+
+#### Automated install (recommended)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/damienmillet/illuin/main/deploy/install.sh | sh
+```
+
+This script:
+- Downloads the correct binary for your architecture (x86_64 or aarch64)
+- Installs to `/usr/local/bin/illuin`
+- Creates config at `/etc/illuin/illuin.toml`
+- Creates data directory at `/var/lib/illuin/`
+- Creates a system user `illuin`
+- Installs and enables a systemd service
+- Grants `CAP_NET_RAW` for ICMP ping
+
+#### Manual install (systemd)
 
 ```bash
 sudo cp illuin /usr/local/bin/
-sudo cp illuin.service /etc/systemd/system/
+sudo cp deploy/illuin.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now illuin
 ```
 
-### ICMP ping privileges
+**File paths (Linux):**
+
+| Purpose | Path |
+|---------|------|
+| Binary | `/usr/local/bin/illuin` |
+| Config | `/etc/illuin/illuin.toml` |
+| Data (SQLite) | `/var/lib/illuin/illuin.db` |
+| Service | `/etc/systemd/system/illuin.service` |
+
+#### ICMP ping privileges (Linux)
 
 For ICMP monitoring, grant raw socket capabilities:
 
 ```bash
 sudo setcap cap_net_raw+ep /usr/local/bin/illuin
 ```
+
+### macOS
+
+macOS does not use systemd. Run Illuin manually or create a `launchd` service.
+
+**File paths (macOS):**
+
+| Purpose | Path |
+|---------|------|
+| Binary | `/usr/local/bin/illuin` (or `~/bin/illuin`) |
+| Config | `./illuin.toml` (or `~/.illuin/illuin.toml`) |
+| Data (SQLite) | `./illuin.db` (or `~/.illuin/illuin.db`) |
+
+#### ICMP ping privileges (macOS)
+
+On macOS, ICMP raw sockets require running as root:
+
+```bash
+sudo ./illuin
+```
+
+Or grant permission via a launchd service running as root. The `setcap` command is Linux-only and does not exist on macOS.
 
 ## Building from Source
 
@@ -159,12 +232,18 @@ cd illuin
 cargo build --release
 ```
 
-For static musl build:
+The binary will be at `target/release/illuin`.
+
+### Static musl build (Linux only)
+
+For a fully static binary on Linux:
 
 ```bash
 rustup target add x86_64-unknown-linux-musl
 cargo build --release --target x86_64-unknown-linux-musl
 ```
+
+> **Note:** Static musl builds are only available for Linux. macOS binaries are dynamically linked against the system libraries.
 
 ## CI
 
@@ -180,11 +259,11 @@ The CI pipeline runs on every pull request to `main` and includes:
 
 Releases are automated via [release-please](https://github.com/googleapis/release-please). Merging conventional commits (`feat:`, `fix:`, etc.) into `main` triggers a release PR. When merged, the release workflow builds binaries for:
 
-| Platform | Target | Asset Name |
-|----------|--------|------------|
-| Linux x86_64 | `x86_64-unknown-linux-musl` | `illuin-x86_64-unknown-linux-musl` |
-| Linux ARM64 (RPi 5) | `aarch64-unknown-linux-musl` | `illuin-aarch64-unknown-linux-musl` |
-| macOS Apple Silicon | `aarch64-apple-darwin` | `illuin-aarch64-apple-darwin` |
+| Platform | Target | Asset Name | Linking |
+|----------|--------|------------|---------|
+| Linux x86_64 | `x86_64-unknown-linux-musl` | `illuin-x86_64-unknown-linux-musl` | Static (musl) |
+| Linux ARM64 (RPi 5) | `aarch64-unknown-linux-musl` | `illuin-aarch64-unknown-linux-musl` | Static (musl) |
+| macOS Apple Silicon | `aarch64-apple-darwin` | `illuin-aarch64-apple-darwin` | Dynamic |
 
 ## Architecture
 
