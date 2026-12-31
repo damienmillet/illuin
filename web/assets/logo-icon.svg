@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc" shape-rendering="geometricPrecision">
+  <title id="title">Illuin, icône de monitoring</title>
+  <desc id="desc">Icône abstraite composée d’un losange bleu, d’un trait vertical, d’une base géométrique et d’un anneau de supervision avec un indicateur de statut, sans texte.</desc>
+  <defs>
+    <linearGradient id="bg" x1="72" y1="40" x2="440" y2="472" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0F172A"/>
+      <stop offset="1" stop-color="#020617"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="256" cy="184" r="168" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#38BDF8" stop-opacity="0.1"/>
+      <stop offset="0.55" stop-color="#38BDF8" stop-opacity="0.03"/>
+      <stop offset="1" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="light" x1="228" y1="100" x2="284" y2="242" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#E0F2FE"/>
+      <stop offset="0.42" stop-color="#38BDF8"/>
+      <stop offset="1" stop-color="#1D4ED8"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="16" y="16" width="480" height="480" rx="72" fill="url(#bg)"/>
+  <rect x="17" y="17" width="478" height="478" rx="71" fill="none" stroke="#1E293B" stroke-width="2"/>
+
+  <g transform="translate(0 52)">
+    <circle cx="256" cy="184" r="168" fill="url(#halo)"/>
+    <circle cx="256" cy="184" r="116" fill="none" stroke="#334155" stroke-width="3" opacity="0.8"/>
+    <path d="M256 68A116 116 0 0 1 372 184" fill="none" stroke="#38BDF8" stroke-width="4" stroke-linecap="round"/>
+    <circle cx="372" cy="184" r="7" fill="#34D399" stroke="#0F172A" stroke-width="4"/>
+    <path d="M256 92L286 150L256 208L226 150Z" fill="url(#light)"/>
+    <rect x="248" y="232" width="16" height="108" rx="2" fill="#64748B"/>
+    <path d="M224 340H288" fill="none" stroke="#475569" stroke-width="6" stroke-linecap="square"/>
+  </g>
+</svg>
