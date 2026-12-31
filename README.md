@@ -141,6 +141,8 @@ loss_tolerance_percent = 30
 
 All API endpoints require `Authorization: Bearer <token>` header when `ILLUIN_ADMIN_TOKEN` is set.
 
+Unknown routes return `404 Not Found`: a JSON body `{"error": "not found", "path": "..."}` for `/api/*` paths, an HTML page for all other paths.
+
 ### Monitors
 
 | Method | Endpoint | Description |
