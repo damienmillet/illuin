@@ -15,10 +15,11 @@ pub trait Checker: Send + Sync {
 }
 
 /// Create a checker for the given monitor type.
-pub fn create_checker(monitor: &Monitor) -> Box<dyn Checker> {
+pub fn create_checker(monitor: &Monitor) -> Option<Box<dyn Checker>> {
     match &monitor.config {
-        illuin_core::MonitorConfig::Http { .. } => Box::new(http::HttpChecker::new()),
-        illuin_core::MonitorConfig::Tcp { .. } => Box::new(tcp::TcpChecker::new()),
-        illuin_core::MonitorConfig::Icmp { .. } => Box::new(icmp::IcmpChecker::new()),
+        illuin_core::MonitorConfig::Http { .. } => Some(Box::new(http::HttpChecker::new())),
+        illuin_core::MonitorConfig::Tcp { .. } => Some(Box::new(tcp::TcpChecker::new())),
+        illuin_core::MonitorConfig::Icmp { .. } => Some(Box::new(icmp::IcmpChecker::new())),
+        illuin_core::MonitorConfig::Push { .. } => None,
     }
 }

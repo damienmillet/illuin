@@ -381,6 +381,7 @@ impl MonitorDefinition {
             MonitorConfig::Http { .. } => MonitorType::Http,
             MonitorConfig::Tcp { .. } => MonitorType::Tcp,
             MonitorConfig::Icmp { .. } => MonitorType::Icmp,
+            MonitorConfig::Push { .. } => MonitorType::Push,
         };
         Monitor {
             id,
@@ -542,12 +543,18 @@ impl IlluinMcp {
     ) -> Result<Json<Value>, String> {
         let monitor = definition.into_monitor(Uuid::new_v4());
         validate_monitor(&monitor)?;
-        self.state
+        let push_token = self
+            .state
             .runtime
             .create_monitor(monitor.clone())
             .await
             .map_err(|_| "Internal runtime error".to_string())?;
-        sanitized(&monitor, std::slice::from_ref(&monitor))
+        let mut value = serde_json::to_value(&monitor)
+            .map_err(|_| "Failed to serialize tool response".to_string())?;
+        if let Some(token) = push_token {
+            value["push_token"] = Value::String(token);
+        }
+        sanitized(&value, std::slice::from_ref(&monitor))
     }
 
     #[tool(name = "update_monitor", description = "Update an Illuin monitor")]
@@ -1341,7 +1348,7 @@ mod tests {
         };
         *monitor_url = url;
         let id = monitor.id;
-        state.runtime.create_monitor(monitor).await.unwrap();
+        let _ = state.runtime.create_monitor(monitor).await.unwrap();
 
         let response = post(
             state.clone(),
@@ -1375,7 +1382,7 @@ mod tests {
         };
         *monitor_url = url;
         let id = monitor.id;
-        state.runtime.create_monitor(monitor).await.unwrap();
+        let _ = state.runtime.create_monitor(monitor).await.unwrap();
 
         let request = Request::builder()
             .method(Method::POST)

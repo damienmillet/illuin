@@ -1,6 +1,6 @@
 //! REST API endpoints.
 
-use crate::AppState;
+use crate::{runtime::HeartbeatOutcome, AppState};
 use axum::{
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
@@ -23,6 +23,8 @@ pub fn routes(state: AppState) -> Router {
         .route("/api/monitors/{id}/pause", post(pause_monitor))
         .route("/api/monitors/{id}/resume", post(resume_monitor))
         .route("/api/monitors/{id}/check", post(run_check))
+        .route("/api/monitors/{id}/push-token", post(rotate_push_token))
+        .route("/api/push/{id}", post(record_heartbeat))
         .route("/api/incidents", get(list_incidents))
         .route("/api/status", get(global_status))
         .with_state(state)
@@ -49,6 +51,19 @@ fn verify_token(headers: &HeaderMap, state: &AppState) -> Result<(), StatusCode>
 #[derive(Serialize)]
 struct MonitorListResponse {
     monitors: Vec<Monitor>,
+}
+
+#[derive(Serialize)]
+struct CreateMonitorResponse {
+    #[serde(flatten)]
+    monitor: Monitor,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    push_token: Option<String>,
+}
+
+#[derive(Serialize)]
+struct PushTokenResponse {
+    push_token: String,
 }
 
 async fn list_monitors(
@@ -106,13 +121,14 @@ async fn create_monitor(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<CreateMonitorRequest>,
-) -> Result<(StatusCode, Json<Monitor>), StatusCode> {
+) -> Result<(StatusCode, Json<CreateMonitorResponse>), StatusCode> {
     verify_token(&headers, &state)?;
 
     let monitor_type = match &req.config {
         illuin_core::MonitorConfig::Http { .. } => illuin_core::MonitorType::Http,
         illuin_core::MonitorConfig::Tcp { .. } => illuin_core::MonitorType::Tcp,
         illuin_core::MonitorConfig::Icmp { .. } => illuin_core::MonitorType::Icmp,
+        illuin_core::MonitorConfig::Push { .. } => illuin_core::MonitorType::Push,
     };
 
     let monitor = Monitor {
@@ -133,13 +149,19 @@ async fn create_monitor(
         return Err(StatusCode::BAD_REQUEST);
     }
 
-    state
+    let push_token = state
         .runtime
         .create_monitor(monitor.clone())
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    Ok((StatusCode::CREATED, Json(monitor)))
+    Ok((
+        StatusCode::CREATED,
+        Json(CreateMonitorResponse {
+            monitor,
+            push_token,
+        }),
+    ))
 }
 
 async fn update_monitor(
@@ -222,6 +244,40 @@ async fn run_check(
     }
 }
 
+async fn rotate_push_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<PushTokenResponse>, StatusCode> {
+    verify_token(&headers, &state)?;
+    match state.runtime.rotate_push_token(id).await {
+        Ok(Some(push_token)) => Ok(Json(PushTokenResponse { push_token })),
+        Ok(None) => Err(StatusCode::NOT_FOUND),
+        Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
+    }
+}
+
+async fn record_heartbeat(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    headers: HeaderMap,
+) -> StatusCode {
+    let Some(token) = headers
+        .get("Authorization")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+    else {
+        return StatusCode::UNAUTHORIZED;
+    };
+
+    match state.runtime.record_heartbeat(id, token).await {
+        Ok(HeartbeatOutcome::Recorded) => StatusCode::NO_CONTENT,
+        Ok(HeartbeatOutcome::Unauthorized) => StatusCode::UNAUTHORIZED,
+        Ok(HeartbeatOutcome::Disabled) => StatusCode::CONFLICT,
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
 #[derive(Serialize)]
 struct IncidentListResponse {
     incidents: Vec<illuin_core::Incident>,
@@ -278,4 +334,189 @@ async fn global_status(
         monitors_down: down,
         ongoing_incidents: incidents.len(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{build_router, mcp::McpConfig, runtime::MonitorRuntime};
+    use axum::{
+        body::{to_bytes, Body},
+        http::{header, Request},
+        response::Response,
+    };
+    use illuin_storage::{SqliteStorage, Storage};
+    use serde_json::Value;
+    use sha2::{Digest, Sha256};
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    async fn test_app() -> (Router, Arc<SqliteStorage>) {
+        let storage = Arc::new(SqliteStorage::new_in_memory().await.unwrap());
+        storage.migrate().await.unwrap();
+        let runtime = Arc::new(MonitorRuntime::new(storage.clone()));
+        let state = AppState {
+            storage: storage.clone(),
+            admin_token: Some("admin-test-token".to_string()),
+            mcp: McpConfig::default(),
+            runtime,
+        };
+        (build_router(state), storage)
+    }
+
+    async fn send(app: &Router, request: Request<Body>) -> Response {
+        app.clone().oneshot(request).await.unwrap()
+    }
+
+    async fn read_json(response: Response) -> Value {
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    fn admin_request(method: &str, uri: &str, body: Option<String>) -> Request<Body> {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::AUTHORIZATION, "Bearer admin-test-token")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body.map(Body::from).unwrap_or_else(Body::empty))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn push_monitor_http_lifecycle_protects_tokens() {
+        let (app, storage) = test_app().await;
+        let response = send(
+            &app,
+            admin_request(
+                "POST",
+                "/api/monitors",
+                Some(
+                    r#"{"name":"Nightly job","type":"push","interval_seconds":3600,"timeout_seconds":0,"retries":1,"grace_seconds":30}"#
+                        .to_string(),
+                ),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let created = read_json(response).await;
+        let id = created["id"].as_str().unwrap().to_string();
+        let token = created["push_token"].as_str().unwrap().to_string();
+        assert_eq!(token.len(), 64);
+        let token_hash = format!("{:x}", Sha256::digest(token.as_bytes()));
+
+        for uri in ["/api/monitors".to_string(), format!("/api/monitors/{id}")] {
+            let response = send(&app, admin_request("GET", &uri, None)).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+            let body = String::from_utf8(body.to_vec()).unwrap();
+            assert!(!body.contains(&token));
+            assert!(!body.contains(&token_hash));
+            assert!(!body.contains("token_hash"));
+        }
+
+        let heartbeat_uri = format!("/api/push/{id}");
+        let response = send(
+            &app,
+            Request::post(heartbeat_uri.as_str())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let response = send(
+            &app,
+            Request::post(heartbeat_uri.as_str())
+                .header(header::AUTHORIZATION, "Bearer wrong-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let response = send(
+            &app,
+            Request::post(heartbeat_uri.as_str())
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+        let pause_uri = format!("/api/monitors/{id}/pause");
+        let response = send(&app, admin_request("POST", &pause_uri, None)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let response = send(
+            &app,
+            Request::post(heartbeat_uri.as_str())
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+
+        let response = send(
+            &app,
+            Request::post(heartbeat_uri.as_str())
+                .header(header::AUTHORIZATION, "Bearer wrong-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let resume_uri = format!("/api/monitors/{id}/resume");
+        let response = send(&app, admin_request("POST", &resume_uri, None)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let rotate_uri = format!("/api/monitors/{id}/push-token");
+        let response = send(
+            &app,
+            Request::post(rotate_uri.as_str())
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let response = send(&app, admin_request("POST", &rotate_uri, None)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let rotated = read_json(response).await;
+        let rotated_token = rotated["push_token"].as_str().unwrap().to_string();
+        assert_ne!(rotated_token, token);
+
+        let response = send(
+            &app,
+            Request::post(heartbeat_uri.as_str())
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let response = send(
+            &app,
+            Request::post(heartbeat_uri.as_str())
+                .header(header::AUTHORIZATION, format!("Bearer {rotated_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            storage
+                .get_checks(created["id"].as_str().unwrap().parse().unwrap(), 10)
+                .await
+                .unwrap()
+                .iter()
+                .filter(|check| check.success)
+                .count(),
+            2
+        );
+    }
 }

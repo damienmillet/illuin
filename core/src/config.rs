@@ -110,6 +110,7 @@ impl MonitorEntry {
             MonitorConfig::Http { .. } => MonitorType::Http,
             MonitorConfig::Tcp { .. } => MonitorType::Tcp,
             MonitorConfig::Icmp { .. } => MonitorType::Icmp,
+            MonitorConfig::Push { .. } => MonitorType::Push,
         };
         Monitor {
             id: uuid::Uuid::new_v4(),
@@ -358,5 +359,28 @@ url = "https://example.com"
         assert_eq!(monitor.interval_seconds, 30);
         assert_eq!(monitor.retries, 5);
         assert_eq!(monitor.group, Some("web".to_string()));
+    }
+
+    #[test]
+    fn test_parse_push_monitor() {
+        let config = Config::parse(
+            r#"
+[[monitors]]
+name = "Nightly job"
+type = "push"
+interval_seconds = 3600
+timeout_seconds = 0
+grace_seconds = 300
+retries = 1
+"#,
+        )
+        .expect("Push config should parse");
+
+        let monitor = config.monitors[0].to_monitor();
+        assert_eq!(monitor.monitor_type, MonitorType::Push);
+        match monitor.config {
+            MonitorConfig::Push { grace_seconds } => assert_eq!(grace_seconds, 300),
+            _ => panic!("Expected Push config"),
+        }
     }
 }
