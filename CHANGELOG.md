@@ -5,6 +5,18 @@ All notable changes to Illuin will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.3](https://github.com/damienmillet/illuin/compare/v0.1.2...v0.1.3) (2026-12-31)
+
+
+### Features
+
+* ajouter la variante icône du logo Illuin ([#51](https://github.com/damienmillet/illuin/issues/51)) ([f4a4fc1](https://github.com/damienmillet/illuin/commit/f4a4fc12d246e353b57569e0ba36c343bbce640b))
+
+
+### Bug Fixes
+
+* automatiser la CI des PR Release Please ([#54](https://github.com/damienmillet/illuin/issues/54)) ([f6e4ba9](https://github.com/damienmillet/illuin/commit/f6e4ba93b5f5deb81c655159196bb09539d415c2))
+
 ## [0.1.2](https://github.com/damienmillet/illuin/compare/v0.1.1...v0.1.2) (2026-12-31)
 
 
