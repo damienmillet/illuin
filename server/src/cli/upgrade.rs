@@ -64,15 +64,7 @@ pub async fn run(args: UpgradeArgs) -> anyhow::Result<()> {
     download_file(&asset.browser_download_url, &temp_binary).await?;
 
     // Verify the downloaded binary
-    println!("Verifying download...");
-    let output = Command::new(&temp_binary).arg("--version").output()?;
-    if !output.status.success() {
-        anyhow::bail!("Downloaded binary failed verification");
-    }
-    println!(
-        "Downloaded: {}",
-        String::from_utf8_lossy(&output.stdout).trim()
-    );
+    verify_download(&temp_binary)?;
 
     let install_dir = Path::new(&args.install_dir);
     let target_binary = install_dir.join("illuin");
@@ -126,6 +118,22 @@ pub async fn run(args: UpgradeArgs) -> anyhow::Result<()> {
 
     println!();
     println!("Successfully upgraded to {}!", release.tag_name);
+
+    Ok(())
+}
+
+fn verify_download(path: &Path) -> anyhow::Result<()> {
+    set_permissions(path, 0o755)?;
+
+    println!("Verifying download...");
+    let output = Command::new(path).arg("--version").output()?;
+    if !output.status.success() {
+        anyhow::bail!("Downloaded binary failed verification");
+    }
+    println!(
+        "Downloaded: {}",
+        String::from_utf8_lossy(&output.stdout).trim()
+    );
 
     Ok(())
 }
@@ -201,4 +209,23 @@ fn set_permissions(path: &Path, mode: u32) -> anyhow::Result<()> {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))?;
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::verify_download;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn verify_download_makes_binary_executable() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let binary = temp_dir.path().join("illuin");
+        std::fs::write(&binary, "#!/bin/sh\necho 'illuin 0.1.6'\n").unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        verify_download(&binary).unwrap();
+
+        let mode = std::fs::metadata(&binary).unwrap().permissions().mode();
+        assert_ne!(mode & 0o111, 0);
+    }
 }
