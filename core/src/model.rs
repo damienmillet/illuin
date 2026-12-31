@@ -81,6 +81,48 @@ impl MonitorState {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MaintenanceRecurrence {
+    #[default]
+    None,
+    Daily,
+    Weekly,
+}
+
+impl MaintenanceRecurrence {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Daily => "daily",
+            Self::Weekly => "weekly",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MaintenanceWindow {
+    #[serde(default)]
+    pub id: Uuid,
+    pub name: String,
+    #[serde(default)]
+    pub monitor_id: Option<Uuid>,
+    #[serde(default)]
+    pub group: Option<String>,
+    pub start: jiff::Timestamp,
+    pub end: jiff::Timestamp,
+    #[serde(default)]
+    pub recurrence: MaintenanceRecurrence,
+    pub timezone: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MaintenanceState {
+    pub monitor_id: Uuid,
+    pub window_id: Uuid,
+    pub previous_state: MonitorState,
+}
+
 /// Root cause of an incident.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]

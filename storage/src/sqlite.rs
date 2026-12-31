@@ -4,13 +4,15 @@
 //! sequentially on a single connection task to avoid concurrent write issues.
 
 mod aggregates;
+mod maintenance;
 
 use crate::migrations::MIGRATIONS;
 use crate::trait_def::{PushTokenRecord, Storage};
 use async_trait::async_trait;
 use illuin_core::{
-    CheckDetails, CheckResult, HourlyAggregate, Incident, IncidentCause, LatencySummary, Monitor,
-    MonitorConfig, MonitorState, MonitorType, RetentionReport, UptimeSummary,
+    CheckDetails, CheckResult, HourlyAggregate, Incident, IncidentCause, LatencySummary,
+    MaintenanceState, MaintenanceWindow, Monitor, MonitorConfig, MonitorState, MonitorType,
+    RetentionReport, UptimeSummary,
 };
 use std::path::Path;
 use std::str::FromStr;
@@ -280,6 +282,38 @@ impl Storage for SqliteStorage {
             })
             .await?;
         Ok(())
+    }
+
+    async fn create_maintenance_window(&self, window: &MaintenanceWindow) -> anyhow::Result<()> {
+        self.create_maintenance_window(window).await
+    }
+
+    async fn get_maintenance_window(&self, id: Uuid) -> anyhow::Result<Option<MaintenanceWindow>> {
+        self.get_maintenance_window(id).await
+    }
+
+    async fn list_maintenance_windows(&self) -> anyhow::Result<Vec<MaintenanceWindow>> {
+        self.list_maintenance_windows().await
+    }
+
+    async fn update_maintenance_window(&self, window: &MaintenanceWindow) -> anyhow::Result<()> {
+        self.update_maintenance_window(window).await
+    }
+
+    async fn delete_maintenance_window(&self, id: Uuid) -> anyhow::Result<()> {
+        self.delete_maintenance_window(id).await
+    }
+
+    async fn create_maintenance_state(&self, state: &MaintenanceState) -> anyhow::Result<()> {
+        self.create_maintenance_state(state).await
+    }
+
+    async fn list_maintenance_states(&self) -> anyhow::Result<Vec<MaintenanceState>> {
+        self.list_maintenance_states().await
+    }
+
+    async fn delete_maintenance_state(&self, monitor_id: Uuid) -> anyhow::Result<()> {
+        self.delete_maintenance_state(monitor_id).await
     }
 
     async fn record_check(&self, result: &CheckResult) -> anyhow::Result<()> {
