@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 illuin-core = { path = "../core" }
+illuin-checker = { path = "../checker" }
 illuin-storage = { path = "../storage" }
 tokio.workspace = true
 tracing.workspace = true

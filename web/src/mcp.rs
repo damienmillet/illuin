@@ -1,13 +1,13 @@
 use crate::AppState;
 use axum::{
-    body::Body,
+    body::{to_bytes, Body},
     extract::State,
-    http::{header, Request, StatusCode},
+    http::{header, HeaderMap, Method, Request, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     Router,
 };
-use illuin_core::{Monitor, MonitorConfig};
+use illuin_core::{Monitor, MonitorConfig, MonitorState, MonitorType};
 use rmcp::{
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::{ServerCapabilities, ServerConfig},
@@ -26,20 +26,26 @@ use url::Url;
 use uuid::Uuid;
 
 const REDACTED: &str = "[redacted]";
+const MAX_MCP_BODY_BYTES: usize = 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum McpAccess {
+    Read,
+    ReadWrite,
+}
 
 #[derive(Clone)]
 pub struct McpConfig {
     pub token: Option<String>,
+    pub write_token: Option<String>,
     pub allowed_hosts: Vec<String>,
     pub allowed_origins: Vec<String>,
 }
 
 impl McpConfig {
     pub fn from_env() -> Self {
-        let token = std::env::var("ILLUIN_MCP_TOKEN")
-            .ok()
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty());
+        let token = env_token("ILLUIN_MCP_TOKEN");
+        let write_token = env_token("ILLUIN_MCP_WRITE_TOKEN");
         let allowed_hosts = env_list("ILLUIN_MCP_ALLOWED_HOSTS")
             .filter(|hosts| !hosts.is_empty())
             .unwrap_or_else(default_allowed_hosts);
@@ -47,6 +53,7 @@ impl McpConfig {
 
         Self {
             token,
+            write_token,
             allowed_hosts,
             allowed_origins,
         }
@@ -57,10 +64,18 @@ impl Default for McpConfig {
     fn default() -> Self {
         Self {
             token: None,
+            write_token: None,
             allowed_hosts: default_allowed_hosts(),
             allowed_origins: Vec::new(),
         }
     }
+}
+
+fn env_token(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 fn default_allowed_hosts() -> Vec<String> {
@@ -98,33 +113,61 @@ pub fn routes(state: AppState) -> Router {
         .layer(middleware::from_fn_with_state(state, authenticate))
 }
 
+impl McpConfig {
+    fn access(&self, headers: &HeaderMap) -> Option<McpAccess> {
+        let provided = bearer_token(headers)?;
+        let write_match = token_matches(self.write_token.as_deref(), provided);
+        let read_match = token_matches(self.token.as_deref(), provided);
+        if write_match {
+            Some(McpAccess::ReadWrite)
+        } else if read_match {
+            Some(McpAccess::Read)
+        } else {
+            None
+        }
+    }
+}
+
+fn token_matches(expected: Option<&str>, provided: &str) -> bool {
+    expected.is_some_and(|expected| bool::from(provided.as_bytes().ct_eq(expected.as_bytes())))
+}
+
 async fn authenticate(
     State(state): State<AppState>,
     request: Request<Body>,
     next: Next,
 ) -> Response {
-    let authorized = state.mcp.token.as_deref().is_some_and(|expected| {
-        bearer_token(&request)
-            .is_some_and(|provided| bool::from(provided.as_bytes().ct_eq(expected.as_bytes())))
-    });
-
-    if !authorized {
+    let (parts, body) = request.into_parts();
+    let Some(access) = state.mcp.access(&parts.headers) else {
         return (
             StatusCode::UNAUTHORIZED,
             [(header::WWW_AUTHENTICATE, "Bearer")],
         )
             .into_response();
+    };
+    let body = match to_bytes(body, MAX_MCP_BODY_BYTES).await {
+        Ok(body) => body,
+        Err(_) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+    };
+
+    if access == McpAccess::Read && is_write_request(&parts.method, &body) {
+        return (
+            StatusCode::FORBIDDEN,
+            [(
+                header::WWW_AUTHENTICATE,
+                "Bearer error=\"insufficient_scope\", scope=\"mcp:write\"",
+            )],
+        )
+            .into_response();
     }
 
+    let mut request = Request::from_parts(parts, Body::from(body));
+    request.extensions_mut().insert(access);
     next.run(request).await
 }
 
-fn bearer_token(request: &Request<Body>) -> Option<&str> {
-    let value = request
-        .headers()
-        .get(header::AUTHORIZATION)?
-        .to_str()
-        .ok()?;
+fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
     let (scheme, token) = value.split_once(' ')?;
     if !scheme.eq_ignore_ascii_case("bearer")
         || token.is_empty()
@@ -133,6 +176,42 @@ fn bearer_token(request: &Request<Body>) -> Option<&str> {
         return None;
     }
     Some(token)
+}
+
+fn is_write_request(method: &Method, body: &[u8]) -> bool {
+    if method != Method::POST {
+        return false;
+    }
+    let Ok(value) = serde_json::from_slice::<Value>(body) else {
+        return false;
+    };
+    value_requires_write(&value)
+}
+
+fn value_requires_write(value: &Value) -> bool {
+    match value {
+        Value::Array(values) => values.iter().any(value_requires_write),
+        Value::Object(_) => {
+            value.get("method").and_then(Value::as_str) == Some("tools/call")
+                && value
+                    .pointer("/params/name")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_write_tool)
+        }
+        _ => false,
+    }
+}
+
+fn is_write_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "create_monitor"
+            | "update_monitor"
+            | "delete_monitor"
+            | "pause_monitor"
+            | "resume_monitor"
+            | "run_check"
+    )
 }
 
 #[derive(Clone)]
@@ -158,6 +237,15 @@ impl IlluinMcp {
             .map_err(|_| "Internal storage error".to_string())?;
         sanitized(value, &monitors)
     }
+
+    async fn require_monitor(&self, id: Uuid) -> Result<Monitor, String> {
+        self.state
+            .storage
+            .get_monitor(id)
+            .await
+            .map_err(|_| "Internal storage error".to_string())?
+            .ok_or_else(|| "Monitor not found".to_string())
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -178,8 +266,72 @@ struct GetUptimeRequest {
     period_hours: u32,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+struct MonitorDefinition {
+    name: String,
+    #[serde(flatten)]
+    config: MonitorConfig,
+    #[serde(default = "default_interval")]
+    interval_seconds: u64,
+    #[serde(default = "default_timeout")]
+    timeout_seconds: u64,
+    #[serde(default = "default_retries")]
+    retries: u32,
+    #[serde(default = "default_enabled")]
+    enabled: bool,
+    #[serde(default)]
+    group: Option<String>,
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct UpdateMonitorRequest {
+    id: String,
+    #[serde(flatten)]
+    definition: MonitorDefinition,
+}
+
+impl MonitorDefinition {
+    fn into_monitor(self, id: Uuid) -> Monitor {
+        let monitor_type = match &self.config {
+            MonitorConfig::Http { .. } => MonitorType::Http,
+            MonitorConfig::Tcp { .. } => MonitorType::Tcp,
+            MonitorConfig::Icmp { .. } => MonitorType::Icmp,
+        };
+        Monitor {
+            id,
+            name: self.name,
+            monitor_type,
+            config: self.config,
+            interval_seconds: self.interval_seconds,
+            timeout_seconds: self.timeout_seconds,
+            retries: self.retries,
+            enabled: self.enabled,
+            group: self.group,
+            tags: self.tags,
+        }
+    }
+}
+
 fn default_check_limit() -> usize {
     20
+}
+
+fn default_interval() -> u64 {
+    60
+}
+
+fn default_timeout() -> u64 {
+    30
+}
+
+fn default_retries() -> u32 {
+    3
+}
+
+fn default_enabled() -> bool {
+    true
 }
 
 #[tool_router]
@@ -299,14 +451,121 @@ impl IlluinMcp {
             .map_err(|_| "Internal storage error".to_string())?;
         self.sanitized_with_storage(&uptime).await
     }
+
+    #[tool(name = "create_monitor", description = "Create an Illuin monitor")]
+    async fn create_monitor(
+        &self,
+        Parameters(definition): Parameters<MonitorDefinition>,
+    ) -> Result<Json<Value>, String> {
+        let monitor = definition.into_monitor(Uuid::new_v4());
+        validate_monitor(&monitor)?;
+        self.state
+            .runtime
+            .create_monitor(monitor.clone())
+            .await
+            .map_err(|_| "Internal runtime error".to_string())?;
+        sanitized(&monitor, std::slice::from_ref(&monitor))
+    }
+
+    #[tool(name = "update_monitor", description = "Update an Illuin monitor")]
+    async fn update_monitor(
+        &self,
+        Parameters(request): Parameters<UpdateMonitorRequest>,
+    ) -> Result<Json<Value>, String> {
+        let id = parse_id(&request.id)?;
+        self.require_monitor(id).await?;
+        let monitor = request.definition.into_monitor(id);
+        validate_monitor(&monitor)?;
+        self.state
+            .runtime
+            .update_monitor(monitor.clone())
+            .await
+            .map_err(|_| "Internal runtime error".to_string())?;
+        sanitized(&monitor, std::slice::from_ref(&monitor))
+    }
+
+    #[tool(name = "delete_monitor", description = "Delete an Illuin monitor")]
+    async fn delete_monitor(
+        &self,
+        Parameters(request): Parameters<MonitorIdRequest>,
+    ) -> Result<Json<Value>, String> {
+        let id = parse_id(&request.id)?;
+        let monitor = self.require_monitor(id).await?;
+        self.state
+            .runtime
+            .delete_monitor(id)
+            .await
+            .map_err(|_| "Internal runtime error".to_string())?;
+        sanitized(&json!({ "deleted": id }), std::slice::from_ref(&monitor))
+    }
+
+    #[tool(name = "pause_monitor", description = "Pause an Illuin monitor")]
+    async fn pause_monitor(
+        &self,
+        Parameters(request): Parameters<MonitorIdRequest>,
+    ) -> Result<Json<Value>, String> {
+        let id = parse_id(&request.id)?;
+        let monitor = self.require_monitor(id).await?;
+        self.state
+            .runtime
+            .set_monitor_state(id, MonitorState::Maintenance)
+            .await
+            .map_err(|_| "Internal runtime error".to_string())?;
+        sanitized(
+            &json!({ "id": id, "state": MonitorState::Maintenance }),
+            std::slice::from_ref(&monitor),
+        )
+    }
+
+    #[tool(name = "resume_monitor", description = "Resume an Illuin monitor")]
+    async fn resume_monitor(
+        &self,
+        Parameters(request): Parameters<MonitorIdRequest>,
+    ) -> Result<Json<Value>, String> {
+        let id = parse_id(&request.id)?;
+        let monitor = self.require_monitor(id).await?;
+        self.state
+            .runtime
+            .set_monitor_state(id, MonitorState::Up)
+            .await
+            .map_err(|_| "Internal runtime error".to_string())?;
+        sanitized(
+            &json!({ "id": id, "state": MonitorState::Up }),
+            std::slice::from_ref(&monitor),
+        )
+    }
+
+    #[tool(
+        name = "run_check",
+        description = "Run and persist an immediate check for an Illuin monitor"
+    )]
+    async fn run_check(
+        &self,
+        Parameters(request): Parameters<MonitorIdRequest>,
+    ) -> Result<Json<Value>, String> {
+        let id = parse_id(&request.id)?;
+        self.require_monitor(id).await?;
+        let result = self
+            .state
+            .runtime
+            .run_now(id)
+            .await
+            .map_err(|_| "Internal runtime error".to_string())?
+            .ok_or_else(|| "Monitor not found".to_string())?;
+        self.sanitized_with_storage(&result).await
+    }
 }
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for IlluinMcp {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("Read-only access to Illuin monitoring data")
+            .with_instructions("Illuin monitoring data with scoped read and write access")
     }
+}
+
+fn validate_monitor(monitor: &Monitor) -> Result<(), String> {
+    monitor.validate().map_err(|errors| errors.join(", "))
 }
 
 fn parse_id(value: &str) -> Result<Uuid, String> {
@@ -430,19 +689,26 @@ mod tests {
     use illuin_storage::{SqliteStorage, Storage};
     use tower::ServiceExt;
 
+    use crate::runtime::MonitorRuntime;
+
     const TOKEN: &str = "mcp-test-token";
+    const WRITE_TOKEN: &str = "mcp-write-test-token";
 
     async fn test_state(token: Option<&str>) -> AppState {
         let storage = SqliteStorage::new_in_memory().await.unwrap();
         storage.migrate().await.unwrap();
+        let storage: Arc<dyn Storage> = Arc::new(storage);
+        let runtime = Arc::new(MonitorRuntime::new(storage.clone()));
         AppState {
-            storage: Arc::new(storage),
+            storage,
             admin_token: Some("admin-test-token".to_string()),
             mcp: McpConfig {
                 token: token.map(str::to_string),
+                write_token: Some(WRITE_TOKEN.to_string()),
                 allowed_hosts: vec!["localhost".to_string()],
                 allowed_origins: Vec::new(),
             },
+            runtime,
         }
     }
 
@@ -513,6 +779,38 @@ mod tests {
         String::from_utf8(bytes.to_vec()).unwrap()
     }
 
+    async fn health_server() -> (
+        String,
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = axum::Router::new().route("/health", axum::routing::get(|| async { "ok" }));
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let handle = tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    let _ = shutdown_rx.await;
+                })
+                .await
+                .unwrap();
+        });
+        (format!("http://{address}/health"), shutdown_tx, handle)
+    }
+
+    fn monitor_definition(name: &str, url: &str) -> Value {
+        json!({
+            "name": name,
+            "type": "http",
+            "url": url,
+            "interval_seconds": 86400,
+            "timeout_seconds": 30,
+            "retries": 3,
+            "enabled": true
+        })
+    }
+
     #[tokio::test]
     async fn authentication_fails_closed() {
         let response = post(test_state(None).await, initialize_body(), None, "localhost").await;
@@ -547,7 +845,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn initialize_and_list_only_read_tools() {
+    async fn initialize_and_list_scoped_tools() {
         let state = test_state(Some(TOKEN)).await;
         let response = post(state.clone(), initialize_body(), Some(TOKEN), "localhost").await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -571,12 +869,18 @@ mod tests {
         assert_eq!(
             names,
             vec![
+                "create_monitor",
+                "delete_monitor",
                 "get_checks",
                 "get_monitor",
                 "get_uptime",
                 "global_status",
                 "list_incidents",
-                "list_monitors"
+                "list_monitors",
+                "pause_monitor",
+                "resume_monitor",
+                "run_check",
+                "update_monitor"
             ]
         );
     }
@@ -691,5 +995,211 @@ mod tests {
         .await;
         let body: Value = serde_json::from_str(&body_text(response).await).unwrap();
         assert_eq!(body["result"]["isError"], Value::Bool(true));
+    }
+
+    #[tokio::test]
+    async fn read_token_gets_403_for_every_write_tool() {
+        let state = test_state(Some(TOKEN)).await;
+        let write_tools = [
+            "create_monitor",
+            "update_monitor",
+            "delete_monitor",
+            "pause_monitor",
+            "resume_monitor",
+            "run_check",
+        ];
+
+        for (index, name) in write_tools.into_iter().enumerate() {
+            let response = post(
+                state.clone(),
+                tool_call_body(index as u64 + 1, name, json!({})),
+                Some(TOKEN),
+                "localhost",
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{name}");
+            assert!(response.headers()[header::WWW_AUTHENTICATE]
+                .to_str()
+                .unwrap()
+                .contains("insufficient_scope"));
+        }
+
+        let batch = json!([
+            { "jsonrpc": "2.0", "id": 90, "method": "tools/list", "params": {} },
+            {
+                "jsonrpc": "2.0",
+                "id": 91,
+                "method": "tools/call",
+                "params": { "name": "delete_monitor", "arguments": {} }
+            }
+        ]);
+        let response = post(state.clone(), batch, Some(TOKEN), "localhost").await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(state.storage.list_monitors().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn write_tools_manage_monitor_lifecycle() {
+        let state = test_state(Some(TOKEN)).await;
+        let response = post(
+            state.clone(),
+            tool_call_body(
+                1,
+                "create_monitor",
+                monitor_definition("Created", "https://example.com"),
+            ),
+            Some(WRITE_TOKEN),
+            "localhost",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = serde_json::from_str(&body_text(response).await).unwrap();
+        let id = body["result"]["structuredContent"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let id = Uuid::parse_str(&id).unwrap();
+        assert_eq!(
+            state.storage.get_monitor(id).await.unwrap().unwrap().name,
+            "Created"
+        );
+
+        let mut update = monitor_definition("Updated", "https://example.org");
+        update["id"] = json!(id);
+        let response = post(
+            state.clone(),
+            tool_call_body(2, "update_monitor", update),
+            Some(WRITE_TOKEN),
+            "localhost",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            state.storage.get_monitor(id).await.unwrap().unwrap().name,
+            "Updated"
+        );
+
+        let response = post(
+            state.clone(),
+            tool_call_body(3, "pause_monitor", json!({ "id": id })),
+            Some(WRITE_TOKEN),
+            "localhost",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            state.storage.get_monitor_state(id).await.unwrap(),
+            Some(MonitorState::Maintenance)
+        );
+
+        let response = post(
+            state.clone(),
+            tool_call_body(4, "resume_monitor", json!({ "id": id })),
+            Some(WRITE_TOKEN),
+            "localhost",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            state.storage.get_monitor_state(id).await.unwrap(),
+            Some(MonitorState::Up)
+        );
+
+        let response = post(
+            state.clone(),
+            tool_call_body(5, "delete_monitor", json!({ "id": id })),
+            Some(WRITE_TOKEN),
+            "localhost",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(state.storage.get_monitor(id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn invalid_write_does_not_create_a_monitor() {
+        let state = test_state(Some(TOKEN)).await;
+        let mut definition = monitor_definition("Invalid", "https://example.com");
+        definition["interval_seconds"] = json!(0);
+        let response = post(
+            state.clone(),
+            tool_call_body(1, "create_monitor", definition),
+            Some(WRITE_TOKEN),
+            "localhost",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = serde_json::from_str(&body_text(response).await).unwrap();
+        assert_eq!(body["result"]["isError"], Value::Bool(true));
+        assert!(state.storage.list_monitors().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn mcp_run_check_executes_and_persists() {
+        let (url, shutdown_tx, server) = health_server().await;
+        let state = test_state(Some(TOKEN)).await;
+        let mut monitor = test_monitor();
+        monitor.interval_seconds = 86400;
+        let MonitorConfig::Http {
+            url: monitor_url, ..
+        } = &mut monitor.config
+        else {
+            unreachable!();
+        };
+        *monitor_url = url;
+        let id = monitor.id;
+        state.runtime.create_monitor(monitor).await.unwrap();
+
+        let response = post(
+            state.clone(),
+            tool_call_body(1, "run_check", json!({ "id": id })),
+            Some(WRITE_TOKEN),
+            "localhost",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = serde_json::from_str(&body_text(response).await).unwrap();
+        assert_ne!(body["result"]["isError"], Value::Bool(true), "{body}");
+        let checks = state.storage.get_checks(id, 10).await.unwrap();
+        assert_eq!(checks.len(), 1);
+        assert!(checks[0].success);
+
+        shutdown_tx.send(()).unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rest_run_check_uses_the_same_runtime() {
+        let (url, shutdown_tx, server) = health_server().await;
+        let state = test_state(Some(TOKEN)).await;
+        let mut monitor = test_monitor();
+        monitor.interval_seconds = 86400;
+        let MonitorConfig::Http {
+            url: monitor_url, ..
+        } = &mut monitor.config
+        else {
+            unreachable!();
+        };
+        *monitor_url = url;
+        let id = monitor.id;
+        state.runtime.create_monitor(monitor).await.unwrap();
+
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/api/monitors/{id}/check"))
+            .header(header::AUTHORIZATION, "Bearer admin-test-token")
+            .body(Body::empty())
+            .unwrap();
+        let response = crate::build_router(state.clone())
+            .oneshot(request)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let result: CheckResult = serde_json::from_str(&body_text(response).await).unwrap();
+        assert!(result.success);
+        assert_eq!(state.storage.get_checks(id, 10).await.unwrap().len(), 1);
+
+        shutdown_tx.send(()).unwrap();
+        server.await.unwrap();
     }
 }
