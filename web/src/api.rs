@@ -2,13 +2,13 @@
 
 use crate::{runtime::HeartbeatOutcome, AppState};
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::Json,
     routing::{get, post},
     Router,
 };
-use illuin_core::{Monitor, MonitorState};
+use illuin_core::{is_supported_latency_period, LatencySummary, Monitor, MonitorState};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -23,6 +23,7 @@ pub fn routes(state: AppState) -> Router {
         .route("/api/monitors/{id}/pause", post(pause_monitor))
         .route("/api/monitors/{id}/resume", post(resume_monitor))
         .route("/api/monitors/{id}/check", post(run_check))
+        .route("/api/monitors/{id}/latency", get(get_latency_summary))
         .route("/api/monitors/{id}/push-token", post(rotate_push_token))
         .route("/api/push/{id}", post(record_heartbeat))
         .route("/api/incidents", get(list_incidents))
@@ -92,6 +93,40 @@ async fn get_monitor(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::NOT_FOUND)?;
     Ok(Json(monitor))
+}
+
+#[derive(Deserialize)]
+struct LatencyQuery {
+    #[serde(default = "default_latency_period")]
+    period_hours: u32,
+}
+
+fn default_latency_period() -> u32 {
+    24
+}
+
+async fn get_latency_summary(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Query(query): Query<LatencyQuery>,
+) -> Result<Json<LatencySummary>, StatusCode> {
+    verify_token(&headers, &state)?;
+    if !is_supported_latency_period(query.period_hours) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    state
+        .storage
+        .get_monitor(id)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let summary = state
+        .storage
+        .get_latency_summary(id, query.period_hours)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(summary))
 }
 
 #[derive(Deserialize)]
@@ -347,6 +382,7 @@ mod tests {
         http::{header, Request},
         response::Response,
     };
+    use illuin_core::{CheckDetails, CheckResult, IncidentCause};
     use illuin_storage::{SqliteStorage, Storage};
     use serde_json::Value;
     use sha2::{Digest, Sha256};
@@ -520,6 +556,83 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[tokio::test]
+    async fn latency_summary_rest_supports_standard_periods_and_rejects_others() {
+        let (app, storage) = test_app().await;
+        let response = send(
+            &app,
+            admin_request(
+                "POST",
+                "/api/monitors",
+                Some(
+                    r#"{"name":"Latency","type":"http","url":"http://127.0.0.1:9","interval_seconds":60,"timeout_seconds":5,"retries":1}"#
+                        .to_string(),
+                ),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let created = read_json(response).await;
+        let id = created["id"].as_str().unwrap().parse::<Uuid>().unwrap();
+        let latency_uri = format!("/api/monitors/{id}/latency");
+
+        let response = send(&app, admin_request("GET", &latency_uri, None)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let empty = read_json(response).await;
+        assert_eq!(empty["monitor_id"], id.to_string());
+        assert_eq!(empty["period_hours"], 24);
+        assert_eq!(empty["sample_count"], 0);
+        assert!(empty["p50_ms"].is_null());
+        assert!(empty["p95_ms"].is_null());
+
+        for latency in [40, 10, 30, 20] {
+            storage
+                .record_check(&CheckResult::success(id, latency, CheckDetails::default()))
+                .await
+                .unwrap();
+        }
+        storage
+            .record_check(&CheckResult::failure(
+                id,
+                999,
+                "failed".to_string(),
+                IncidentCause::Unknown,
+                CheckDetails::default(),
+            ))
+            .await
+            .unwrap();
+
+        for period in illuin_core::LATENCY_PERIODS_HOURS {
+            let uri = format!("{latency_uri}?period_hours={period}");
+            let response = send(&app, admin_request("GET", &uri, None)).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let summary = read_json(response).await;
+            assert_eq!(summary["monitor_id"], id.to_string());
+            assert_eq!(summary["period_hours"], period);
+            assert_eq!(summary["sample_count"], 4);
+            assert_eq!(summary["p50_ms"], 20);
+            assert_eq!(summary["p95_ms"], 40);
+        }
+
+        let response = send(
+            &app,
+            admin_request("GET", &format!("{latency_uri}?period_hours=1"), None),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        let response = send(
+            &app,
+            admin_request(
+                "GET",
+                &format!("/api/monitors/{}/latency", Uuid::new_v4()),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

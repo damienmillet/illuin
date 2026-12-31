@@ -495,6 +495,45 @@ impl Incident {
     }
 }
 
+pub const LATENCY_PERIODS_HOURS: [u32; 4] = [24, 168, 720, 2160];
+
+pub fn is_supported_latency_period(period_hours: u32) -> bool {
+    LATENCY_PERIODS_HOURS.contains(&period_hours)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LatencySummary {
+    pub monitor_id: Uuid,
+    pub period_hours: u32,
+    pub sample_count: u64,
+    pub p50_ms: Option<u64>,
+    pub p95_ms: Option<u64>,
+}
+
+impl LatencySummary {
+    pub fn from_latencies(monitor_id: Uuid, period_hours: u32, mut latencies: Vec<u64>) -> Self {
+        latencies.sort_unstable();
+        let sample_count = latencies.len() as u64;
+        let p50_ms = nearest_rank(&latencies, 50);
+        let p95_ms = nearest_rank(&latencies, 95);
+        Self {
+            monitor_id,
+            period_hours,
+            sample_count,
+            p50_ms,
+            p95_ms,
+        }
+    }
+}
+
+fn nearest_rank(sorted_latencies: &[u64], percentile: usize) -> Option<u64> {
+    if sorted_latencies.is_empty() {
+        return None;
+    }
+    let rank = (sorted_latencies.len() * percentile).div_ceil(100);
+    sorted_latencies.get(rank - 1).copied()
+}
+
 /// Uptime summary for a monitor over a period.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UptimeSummary {
@@ -685,6 +724,45 @@ mod tests {
         assert!(!result.success);
         assert_eq!(result.error, Some("Connection timeout".to_string()));
         assert_eq!(result.cause, Some(IncidentCause::Timeout));
+    }
+
+    #[test]
+    fn test_latency_summary_uses_nearest_rank() {
+        let id = Uuid::new_v4();
+        let summary = LatencySummary::from_latencies(id, 24, vec![40, 10, 30, 20]);
+        assert_eq!(summary.sample_count, 4);
+        assert_eq!(summary.p50_ms, Some(20));
+        assert_eq!(summary.p95_ms, Some(40));
+
+        let twenty = LatencySummary::from_latencies(id, 24, (1..=20).rev().collect());
+        assert_eq!(twenty.p50_ms, Some(10));
+        assert_eq!(twenty.p95_ms, Some(19));
+
+        let twenty_one = LatencySummary::from_latencies(id, 24, (1..=21).rev().collect());
+        assert_eq!(twenty_one.p50_ms, Some(11));
+        assert_eq!(twenty_one.p95_ms, Some(20));
+    }
+
+    #[test]
+    fn test_latency_summary_handles_empty_and_single_samples() {
+        let id = Uuid::new_v4();
+        let empty = LatencySummary::from_latencies(id, 24, Vec::new());
+        assert_eq!(empty.sample_count, 0);
+        assert_eq!(empty.p50_ms, None);
+        assert_eq!(empty.p95_ms, None);
+        assert_eq!(
+            serde_json::to_value(&empty).unwrap()["p50_ms"],
+            serde_json::Value::Null
+        );
+
+        let single = LatencySummary::from_latencies(id, 24, vec![42]);
+        assert_eq!(single.sample_count, 1);
+        assert_eq!(single.p50_ms, Some(42));
+        assert_eq!(single.p95_ms, Some(42));
+        assert!(LATENCY_PERIODS_HOURS
+            .into_iter()
+            .all(is_supported_latency_period));
+        assert!(!is_supported_latency_period(1));
     }
 
     #[test]

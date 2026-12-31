@@ -7,8 +7,8 @@ use crate::migrations::MIGRATIONS;
 use crate::trait_def::{PushTokenRecord, Storage};
 use async_trait::async_trait;
 use illuin_core::{
-    CheckDetails, CheckResult, Incident, IncidentCause, Monitor, MonitorConfig, MonitorState,
-    MonitorType, UptimeSummary,
+    is_supported_latency_period, CheckDetails, CheckResult, Incident, IncidentCause,
+    LatencySummary, Monitor, MonitorConfig, MonitorState, MonitorType, UptimeSummary,
 };
 use std::path::Path;
 use std::str::FromStr;
@@ -48,6 +48,50 @@ impl SqliteStorage {
     /// Create an in-memory SQLite storage (for testing).
     pub async fn new_in_memory() -> anyhow::Result<Self> {
         Self::new(":memory:").await
+    }
+
+    async fn get_latency_summary_at(
+        &self,
+        monitor_id: Uuid,
+        period_hours: u32,
+        end: jiff::Timestamp,
+    ) -> anyhow::Result<LatencySummary> {
+        if !is_supported_latency_period(period_hours) {
+            anyhow::bail!("unsupported latency period: {period_hours} hours");
+        }
+        let start = end.checked_sub(std::time::Duration::from_secs(
+            u64::from(period_hours).saturating_mul(3600),
+        ))?;
+        let monitor_key = monitor_id.to_string();
+        let result = self
+            .conn
+            .call(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT latency_ms, timestamp FROM checks WHERE monitor_id = ?1 AND success = 1",
+                )?;
+                let rows = stmt.query_map(rusqlite::params![monitor_key], |row| {
+                    let latency_ms: i64 = row.get(0)?;
+                    let timestamp: String = row.get(1)?;
+                    let timestamp = timestamp
+                        .parse::<jiff::Timestamp>()
+                        .map_err(serde_err)?;
+                    Ok((latency_ms, timestamp))
+                })?;
+                let mut latencies = Vec::new();
+                for row in rows {
+                    let (latency_ms, timestamp) = row?;
+                    if timestamp >= start && timestamp < end {
+                        latencies.push(latency_ms.max(0) as u64);
+                    }
+                }
+                Ok(LatencySummary::from_latencies(
+                    monitor_id,
+                    period_hours,
+                    latencies,
+                ))
+            })
+            .await?;
+        Ok(result)
     }
 }
 
@@ -490,6 +534,15 @@ impl Storage for SqliteStorage {
             .await?;
         Ok(result)
     }
+
+    async fn get_latency_summary(
+        &self,
+        monitor_id: Uuid,
+        period_hours: u32,
+    ) -> anyhow::Result<LatencySummary> {
+        self.get_latency_summary_at(monitor_id, period_hours, jiff::Timestamp::now())
+            .await
+    }
 }
 
 fn row_to_monitor(row: &rusqlite::Row) -> rusqlite::Result<Monitor> {
@@ -634,6 +687,23 @@ mod tests {
         }
     }
 
+    fn check_at(
+        monitor_id: Uuid,
+        timestamp: jiff::Timestamp,
+        success: bool,
+        latency_ms: u64,
+    ) -> CheckResult {
+        CheckResult {
+            monitor_id,
+            timestamp,
+            success,
+            latency_ms,
+            error: None,
+            cause: None,
+            details: CheckDetails::default(),
+        }
+    }
+
     #[tokio::test]
     async fn push_token_rotation_preserves_heartbeat_schedule() {
         let storage = SqliteStorage::new_in_memory().await.unwrap();
@@ -717,5 +787,84 @@ mod tests {
         assert_eq!(checks[0].details.ttfb_ms, Some(4));
         let serialized = serde_json::to_value(&checks[0].details).unwrap();
         assert!(serialized["tls_ms"].is_null());
+    }
+
+    #[tokio::test]
+    async fn latency_summary_uses_successful_checks_for_every_supported_period() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        storage.migrate().await.unwrap();
+        let monitor = push_monitor();
+        storage.create_monitor(&monitor).await.unwrap();
+
+        let empty = storage.get_latency_summary(monitor.id, 24).await.unwrap();
+        assert_eq!(empty.sample_count, 0);
+        assert_eq!(empty.p50_ms, None);
+        assert_eq!(empty.p95_ms, None);
+
+        for latency in [40, 10, 30, 20] {
+            storage
+                .record_check(&check_at(monitor.id, jiff::Timestamp::now(), true, latency))
+                .await
+                .unwrap();
+        }
+        storage
+            .record_check(&check_at(monitor.id, jiff::Timestamp::now(), false, 999))
+            .await
+            .unwrap();
+
+        for period in illuin_core::LATENCY_PERIODS_HOURS {
+            let summary = storage
+                .get_latency_summary(monitor.id, period)
+                .await
+                .unwrap();
+            assert_eq!(summary.monitor_id, monitor.id);
+            assert_eq!(summary.period_hours, period);
+            assert_eq!(summary.sample_count, 4);
+            assert_eq!(summary.p50_ms, Some(20));
+            assert_eq!(summary.p95_ms, Some(40));
+        }
+        assert!(storage.get_latency_summary(monitor.id, 1).await.is_err());
+
+        let uptime = storage.get_uptime_summary(monitor.id, 24).await.unwrap();
+        assert_eq!(uptime.total_checks, 5);
+        assert_eq!(uptime.successful_checks, 4);
+        assert_eq!(uptime.uptime_percent, 80.0);
+    }
+
+    #[tokio::test]
+    async fn latency_summary_uses_explicit_utc_boundaries() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        storage.migrate().await.unwrap();
+        let monitor = push_monitor();
+        storage.create_monitor(&monitor).await.unwrap();
+        let end = "2026-01-31T00:00:00Z".parse::<jiff::Timestamp>().unwrap();
+        let samples = [
+            ("2026-01-29T23:59:59.999Z", true, 1),
+            ("2026-01-30T00:00:00Z", true, 10),
+            ("2026-01-30T00:00:00.500Z", true, 15),
+            ("2026-01-30T23:59:59.999Z", true, 20),
+            ("2026-01-30T12:00:00Z", false, 999),
+            ("2026-01-31T00:00:00Z", true, 30),
+        ];
+        for (timestamp, success, latency) in samples {
+            storage
+                .record_check(&check_at(
+                    monitor.id,
+                    timestamp.parse().unwrap(),
+                    success,
+                    latency,
+                ))
+                .await
+                .unwrap();
+        }
+
+        let summary = storage
+            .get_latency_summary_at(monitor.id, 24, end)
+            .await
+            .unwrap();
+
+        assert_eq!(summary.sample_count, 3);
+        assert_eq!(summary.p50_ms, Some(15));
+        assert_eq!(summary.p95_ms, Some(20));
     }
 }

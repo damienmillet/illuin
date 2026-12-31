@@ -11,7 +11,7 @@ use axum::{
     routing::get,
     Router,
 };
-use illuin_core::{Monitor, MonitorConfig, MonitorState, MonitorType};
+use illuin_core::{is_supported_latency_period, Monitor, MonitorConfig, MonitorState, MonitorType};
 pub use oauth::OAuthConfig;
 use rmcp::{
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -519,7 +519,7 @@ impl IlluinMcp {
 
     #[tool(
         name = "get_uptime",
-        description = "Get an uptime summary for an Illuin monitor"
+        description = "Get uptime and standard-period latency summaries for an Illuin monitor"
     )]
     async fn get_uptime(
         &self,
@@ -535,7 +535,19 @@ impl IlluinMcp {
             .get_uptime_summary(id, request.period_hours)
             .await
             .map_err(|_| "Internal storage error".to_string())?;
-        self.sanitized_with_storage(&uptime).await
+        let mut value = serde_json::to_value(&uptime)
+            .map_err(|_| "Failed to serialize tool response".to_string())?;
+        if is_supported_latency_period(request.period_hours) {
+            let latency = self
+                .state
+                .storage
+                .get_latency_summary(id, request.period_hours)
+                .await
+                .map_err(|_| "Internal storage error".to_string())?;
+            value["latency"] = serde_json::to_value(&latency)
+                .map_err(|_| "Failed to serialize tool response".to_string())?;
+        }
+        self.sanitized_with_storage(&value).await
     }
 
     #[tool(name = "create_monitor", description = "Create an Illuin monitor")]
@@ -1244,6 +1256,57 @@ mod tests {
         .await;
         let body: Value = serde_json::from_str(&body_text(response).await).unwrap();
         assert_eq!(body["result"]["isError"], Value::Bool(true));
+    }
+
+    #[tokio::test]
+    async fn uptime_reads_include_standard_latency_summaries() {
+        let state = test_state(Some(TOKEN)).await;
+        let monitor = test_monitor();
+        let id = monitor.id;
+        state.storage.create_monitor(&monitor).await.unwrap();
+        for latency in [40, 10, 30, 20] {
+            state
+                .storage
+                .record_check(&CheckResult::success(id, latency, CheckDetails::default()))
+                .await
+                .unwrap();
+        }
+
+        for (index, period) in illuin_core::LATENCY_PERIODS_HOURS.into_iter().enumerate() {
+            let response = post(
+                state.clone(),
+                tool_call_body(
+                    index as u64 + 1,
+                    "get_uptime",
+                    json!({ "id": id, "period_hours": period }),
+                ),
+                Some(TOKEN),
+                "localhost",
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body: Value = serde_json::from_str(&body_text(response).await).unwrap();
+            let summary = &body["result"]["structuredContent"];
+            assert_eq!(summary["total_checks"], 4, "{body}");
+            assert_eq!(summary["latency"]["period_hours"], period, "{body}");
+            assert_eq!(summary["latency"]["sample_count"], 4, "{body}");
+            assert_eq!(summary["latency"]["p50_ms"], 20, "{body}");
+            assert_eq!(summary["latency"]["p95_ms"], 40, "{body}");
+        }
+
+        let response = post(
+            state,
+            tool_call_body(5, "get_uptime", json!({ "id": id, "period_hours": 12 })),
+            Some(TOKEN),
+            "localhost",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = serde_json::from_str(&body_text(response).await).unwrap();
+        let summary = &body["result"]["structuredContent"];
+        assert_eq!(summary["period_hours"], 12);
+        assert_eq!(summary["total_checks"], 4);
+        assert!(summary.get("latency").is_none());
     }
 
     #[tokio::test]

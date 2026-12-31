@@ -188,6 +188,31 @@ HTTP and HTTPS check results include a timing breakdown in `details`, persisted 
 
 A phase that did not run is `null`, not zero. Fast local phases can legitimately measure `0`. These values come from the actual connection and response and are never derived from `latency_ms`. The existing `latency_ms` remains the total elapsed time until the final response headers. When redirects are followed, the detailed timings describe the final connection and response, while `latency_ms` covers the full redirect chain.
 
+## Latency Percentiles
+
+Latency summaries use successful checks only and preserve `latency_ms` units as milliseconds. For a sorted sample of `N` latencies, Illuin uses the nearest-rank method: the p50 and p95 values are at ranks `ceil(0.50 × N)` and `ceil(0.95 × N)`, respectively, using one-based ranks. Failed checks are excluded and existing uptime calculations are unchanged.
+
+Supported periods are 24 hours (`24`), 7 days (`168`), 30 days (`720`), and 90 days (`2160`). Each period uses an explicit UTC `[start, end)` boundary. If no successful checks exist, `sample_count` is `0` and both percentiles are `null`. Percentiles are calculated from retained raw checks, not from pre-aggregated history.
+
+```bash
+curl http://localhost:8080/api/monitors/<monitor-id>/latency?period_hours=168 \
+  -H "Authorization: Bearer <admin-token>"
+```
+
+The period defaults to `24`; unsupported periods return `400`, and an unknown monitor returns `404`. A response identifies the monitor and period:
+
+```json
+{
+  "monitor_id": "<monitor-id>",
+  "period_hours": 168,
+  "sample_count": 4,
+  "p50_ms": 20,
+  "p95_ms": 40
+}
+```
+
+For the four standard periods, the existing MCP `get_uptime` tool also includes a `latency` object with these fields. Other existing uptime periods keep their previous response shape.
+
 ## TLS Certificate Monitors
 
 TLS monitors connect to `host` and `port` without a URL scheme, validate the certificate chain and hostname, and inspect the leaf certificate's expiration date. Chain validation uses the Mozilla roots embedded through `webpki-roots`; custom CA management is not currently exposed.
@@ -256,6 +281,7 @@ Unknown routes return `404 Not Found`: a JSON body `{"error": "not found", "path
 | `POST` | `/api/monitors/{id}/pause` | Pause a monitor |
 | `POST` | `/api/monitors/{id}/resume` | Resume a monitor |
 | `POST` | `/api/monitors/{id}/check` | Run a manual check and return its result |
+| `GET` | `/api/monitors/{id}/latency?period_hours=24` | Get p50/p95 latency for 24, 168, 720, or 2160 hours |
 | `POST` | `/api/monitors/{id}/push-token` | Rotate a push monitor token and return the new raw token once |
 | `POST` | `/api/push/{id}` | Record a heartbeat using the dedicated push bearer token |
 
