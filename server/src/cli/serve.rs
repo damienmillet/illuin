@@ -1,10 +1,12 @@
+use anyhow::{anyhow, Context};
 use clap::Args;
+use illuin_core::{Config, MonitorEntry};
 use illuin_storage::{SqliteStorage, Storage};
 use illuin_web::{build_router, AppState};
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 use tracing_subscriber::EnvFilter;
 
-#[derive(Args, Debug, Default)]
+#[derive(Args, Debug)]
 pub struct ServeArgs {
     /// Path to the configuration file
     #[arg(short, long, default_value = "illuin.toml")]
@@ -23,6 +25,17 @@ pub struct ServeArgs {
     pub port: Option<u16>,
 }
 
+impl Default for ServeArgs {
+    fn default() -> Self {
+        Self {
+            config: "illuin.toml".to_string(),
+            database: None,
+            host: None,
+            port: None,
+        }
+    }
+}
+
 pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -33,19 +46,33 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
 
     tracing::info!("Illuin starting...");
 
+    let config = load_config(Path::new(&args.config))?;
     let db_path = args
         .database
         .clone()
         .or_else(|| std::env::var("ILLUIN_DATABASE").ok())
+        .or_else(|| config.as_ref().map(|config| config.database.path.clone()))
         .unwrap_or_else(|| "illuin.db".to_string());
 
     let storage = Arc::new(SqliteStorage::new(&db_path).await?);
     storage.migrate().await?;
     tracing::info!("Database migrated");
 
+    if let Some(config) = &config {
+        sync_monitors(storage.as_ref(), &config.monitors).await?;
+        tracing::info!(
+            monitors = config.monitors.len(),
+            "Configured monitors synchronized"
+        );
+    }
+
     let state = AppState {
         storage: storage as Arc<dyn Storage>,
-        admin_token: std::env::var("ILLUIN_ADMIN_TOKEN").ok(),
+        admin_token: std::env::var("ILLUIN_ADMIN_TOKEN").ok().or_else(|| {
+            config
+                .as_ref()
+                .and_then(|config| config.server.admin_token.clone())
+        }),
     };
 
     let app = build_router(state);
@@ -54,6 +81,7 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
         .host
         .clone()
         .or_else(|| std::env::var("ILLUIN_HOST").ok())
+        .or_else(|| config.as_ref().map(|config| config.server.host.clone()))
         .unwrap_or_else(|| "127.0.0.1".to_string());
     let port = args
         .port
@@ -62,9 +90,10 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
                 .ok()
                 .and_then(|p| p.parse::<u16>().ok())
         })
+        .or_else(|| config.as_ref().map(|config| config.server.port))
         .unwrap_or(8080);
 
-    let addr = format!("{}:{}", host, port);
+    let addr = format!("{host}:{port}");
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     tracing::info!("Listening on http://{}", addr);
 
@@ -73,6 +102,54 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
         .await?;
 
     tracing::info!("Illuin stopped");
+    Ok(())
+}
+
+fn load_config(path: &Path) -> anyhow::Result<Option<Config>> {
+    match std::fs::metadata(path) {
+        Ok(_) => Config::load(path).map(Some).map_err(|errors| {
+            let details = errors
+                .iter()
+                .map(|error| error.to_string())
+                .collect::<Vec<_>>()
+                .join("\n");
+            anyhow!("Invalid configuration:\n{details}")
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            tracing::info!(
+                path = %path.display(),
+                "Config file not found; starting without configuration"
+            );
+            Ok(None)
+        }
+        Err(error) => {
+            Err(error).with_context(|| format!("Failed to access config file {}", path.display()))
+        }
+    }
+}
+
+async fn sync_monitors(storage: &dyn Storage, entries: &[MonitorEntry]) -> anyhow::Result<()> {
+    let existing_monitors = storage.list_monitors().await?;
+
+    for entry in entries {
+        let mut monitor = entry.to_monitor();
+        if let Some(existing_monitor) = existing_monitors
+            .iter()
+            .find(|existing| existing.name == entry.name)
+        {
+            monitor.id = existing_monitor.id;
+            storage
+                .update_monitor(&monitor)
+                .await
+                .with_context(|| format!("Failed to update configured monitor '{}'", entry.name))?;
+        } else {
+            storage
+                .create_monitor(&monitor)
+                .await
+                .with_context(|| format!("Failed to create configured monitor '{}'", entry.name))?;
+        }
+    }
+
     Ok(())
 }
 
@@ -100,4 +177,111 @@ async fn shutdown_signal() {
     }
 
     tracing::info!("Shutdown signal received");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use illuin_core::MonitorConfig;
+
+    fn http_entry(name: &str, url: &str) -> MonitorEntry {
+        MonitorEntry {
+            name: name.to_string(),
+            config: MonitorConfig::Http {
+                url: url.to_string(),
+                expected_status: Some(200),
+                keyword: None,
+                keyword_inverted: false,
+                json_path: None,
+                json_expected: None,
+                follow_redirects: true,
+                basic_auth_user: None,
+                basic_auth_password: None,
+                headers: Vec::new(),
+            },
+            interval_seconds: 60,
+            timeout_seconds: 30,
+            retries: 3,
+            enabled: true,
+            group: None,
+            tags: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn test_default_args_use_standard_config_path() {
+        assert_eq!(ServeArgs::default().config, "illuin.toml");
+    }
+
+    #[test]
+    fn test_missing_config_is_optional() {
+        let directory = tempfile::tempdir().expect("Temporary directory should be created");
+        let config = load_config(&directory.path().join("missing.toml"))
+            .expect("A missing config should be optional");
+        assert!(config.is_none());
+    }
+
+    #[test]
+    fn test_invalid_config_is_rejected() {
+        let directory = tempfile::tempdir().expect("Temporary directory should be created");
+        let path = directory.path().join("illuin.toml");
+        std::fs::write(&path, "[[monitors]]\nname = \"Broken\"\ntype = \"http\"\n")
+            .expect("Test config should be written");
+
+        let error = load_config(&path).expect_err("Invalid config should be rejected");
+        assert!(error.to_string().contains("Invalid configuration"));
+    }
+
+    #[tokio::test]
+    async fn test_sync_monitors_is_idempotent_and_preserves_api_monitors() {
+        let storage = SqliteStorage::new_in_memory()
+            .await
+            .expect("In-memory storage should be created");
+        storage.migrate().await.expect("Migrations should run");
+
+        let api_monitor = http_entry("API monitor", "https://api.example.com").to_monitor();
+        storage
+            .create_monitor(&api_monitor)
+            .await
+            .expect("API monitor should be created");
+
+        sync_monitors(&storage, &[http_entry("Website", "https://example.com")])
+            .await
+            .expect("Configured monitor should be created");
+
+        let created = storage
+            .list_monitors()
+            .await
+            .expect("Monitors should be listed")
+            .into_iter()
+            .find(|monitor| monitor.name == "Website")
+            .expect("Configured monitor should exist");
+
+        let mut updated_entry = http_entry("Website", "https://example.org");
+        updated_entry.interval_seconds = 30;
+        sync_monitors(&storage, &[updated_entry.clone()])
+            .await
+            .expect("Configured monitor should be updated");
+        sync_monitors(&storage, &[updated_entry])
+            .await
+            .expect("Repeated synchronization should succeed");
+
+        let monitors = storage
+            .list_monitors()
+            .await
+            .expect("Monitors should be listed");
+        assert_eq!(monitors.len(), 2);
+        assert!(monitors.iter().any(|monitor| monitor.id == api_monitor.id));
+
+        let updated = monitors
+            .iter()
+            .find(|monitor| monitor.name == "Website")
+            .expect("Configured monitor should exist");
+        assert_eq!(updated.id, created.id);
+        assert_eq!(updated.interval_seconds, 30);
+        match &updated.config {
+            MonitorConfig::Http { url, .. } => assert_eq!(url, "https://example.org"),
+            _ => panic!("Expected an HTTP monitor"),
+        }
+    }
 }
