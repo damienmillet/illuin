@@ -84,6 +84,8 @@ Open http://localhost:8080 to access the dashboard.
 
 Configuration is done via TOML file or environment variables.
 
+Illuin reads environment variables from the process environment only: `.env` files are **not** loaded automatically. When running as a systemd service, place them in `/etc/illuin/illuin.env` (loaded by the service via `EnvironmentFile`, see [Installation](#installation)).
+
 At startup, Illuin loads `illuin.toml` (or the file passed with `--config`). Configured monitors are created or updated by name without changing their IDs; monitors created through the API are left untouched. A missing config file is allowed, but an invalid one prevents startup.
 
 When the same setting is defined in several places, precedence is: CLI flag, environment variable, TOML file, then built-in default.
@@ -354,6 +356,7 @@ This script:
 - Downloads the correct binary for your architecture (x86_64 or aarch64)
 - Installs to `/usr/local/bin/illuin`
 - Creates config at `/etc/illuin/illuin.toml`
+- Generates `/etc/illuin/illuin.env` with random admin and MCP tokens
 - Creates data directory at `/var/lib/illuin/`
 - Creates a system user `illuin`
 - Installs and enables a systemd service
@@ -374,8 +377,16 @@ sudo systemctl enable --now illuin
 |---------|------|
 | Binary | `/usr/local/bin/illuin` |
 | Config | `/etc/illuin/illuin.toml` |
+| Environment file (optional) | `/etc/illuin/illuin.env` |
 | Data (SQLite) | `/var/lib/illuin/illuin.db` |
 | Service | `/etc/systemd/system/illuin.service` |
+
+`illuin install` and `deploy/install.sh` generate `/etc/illuin/illuin.env` with random `ILLUIN_ADMIN_TOKEN`, `ILLUIN_MCP_TOKEN` and `ILLUIN_MCP_WRITE_TOKEN` values (permissions `0600`, existing file never overwritten). The systemd service loads this file if present (the `-` prefix makes it optional). After editing it manually, reload and restart:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl restart illuin
+```
 
 #### ICMP ping privileges (Linux)
 
