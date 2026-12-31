@@ -1,7 +1,8 @@
 //! Server-rendered dashboard.
 
+use crate::auth::{escape_html, AuthContext};
 use crate::AppState;
-use axum::{extract::State, http::StatusCode, response::Html, routing::get, Router};
+use axum::{extract::State, http::StatusCode, response::Html, routing::get, Extension, Router};
 
 /// Dashboard routes.
 pub fn routes(state: AppState) -> Router {
@@ -11,7 +12,27 @@ pub fn routes(state: AppState) -> Router {
         .with_state(state)
 }
 
-async fn index(State(state): State<AppState>) -> Result<Html<String>, StatusCode> {
+fn auth_bar(ctx: &AuthContext) -> String {
+    match ctx {
+        AuthContext::Authenticated(user) => format!(
+            r#"<div class="auth-bar">
+            <span>Signed in as <strong>{}</strong></span>
+            <form method="post" action="/logout"><button type="submit" class="link-button">Sign out</button></form>
+        </div>"#,
+            escape_html(&user.username)
+        ),
+        AuthContext::SetupMode => r#"<div class="setup-banner" role="alert">
+            <strong>Setup mode:</strong> no user account exists yet, so this dashboard is unprotected.
+            Create one with <code>illuin user add &lt;username&gt;</code> on the server to enable authentication.
+        </div>"#
+            .to_string(),
+    }
+}
+
+async fn index(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+) -> Result<Html<String>, StatusCode> {
     let monitors = state
         .storage
         .list_monitors()
@@ -32,6 +53,10 @@ async fn index(State(state): State<AppState>) -> Result<Html<String>, StatusCode
         body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; padding: 2rem; max-width: 1200px; margin: 0 auto; }
         h1 { margin-bottom: 0.5rem; }
         .subtitle { color: #888; margin-bottom: 2rem; }
+        .auth-bar { display: flex; justify-content: flex-end; align-items: center; gap: 1rem; margin-bottom: 1rem; font-size: 0.9rem; color: #888; }
+        .link-button { background: none; border: none; color: #2563eb; cursor: pointer; font-size: 0.9rem; padding: 0; text-decoration: underline; }
+        .setup-banner { border: 1px solid #f59e0b; background: #fef3c7; color: #92400e; border-radius: 8px; padding: 1rem; margin-bottom: 1.5rem; font-size: 0.9rem; }
+        .setup-banner code { background: rgba(0,0,0,0.06); padding: 0.1rem 0.3rem; border-radius: 4px; }
         .monitor-grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
         .monitor-card { border: 1px solid #ddd; border-radius: 8px; padding: 1rem; }
         .monitor-card.up { border-left: 4px solid #22c55e; }
@@ -45,13 +70,20 @@ async fn index(State(state): State<AppState>) -> Result<Html<String>, StatusCode
             .monitor-card { border-color: #333; }
             .status-badge.up { background: #166534; color: #dcfce7; }
             .status-badge.down { background: #991b1b; color: #fee2e2; }
+            .setup-banner { background: #451a03; color: #fbbf24; border-color: #92400e; }
         }
     </style>
 </head>
 <body>
     <h1>Illuin</h1>
     <p class="subtitle">Self-hosted uptime monitor</p>
-    <div class="monitor-grid">
+"#,
+    );
+
+    html.push_str(&auth_bar(&ctx));
+
+    html.push_str(
+        r#"    <div class="monitor-grid">
 "#,
     );
 
@@ -65,7 +97,11 @@ async fn index(State(state): State<AppState>) -> Result<Html<String>, StatusCode
             <span class="status-badge {}">{}</span>
         </div>
 "#,
-            status_class, monitor.name, monitor.monitor_type, status_class, status_text
+            status_class,
+            escape_html(&monitor.name),
+            monitor.monitor_type,
+            status_class,
+            status_text
         ));
     }
 
@@ -78,6 +114,9 @@ async fn index(State(state): State<AppState>) -> Result<Html<String>, StatusCode
     Ok(Html(html))
 }
 
-async fn monitors_page(State(state): State<AppState>) -> Result<Html<String>, StatusCode> {
-    index(State(state)).await
+async fn monitors_page(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+) -> Result<Html<String>, StatusCode> {
+    index(State(state), Extension(ctx)).await
 }

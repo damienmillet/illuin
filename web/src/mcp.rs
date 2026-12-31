@@ -856,6 +856,7 @@ mod tests {
         AppState {
             storage,
             admin_token: Some("admin-test-token".to_string()),
+            auth: crate::auth::AuthConfig::default(),
             mcp: McpConfig {
                 token: token.map(str::to_string),
                 write_token: Some(WRITE_TOKEN.to_string()),

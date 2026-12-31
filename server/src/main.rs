@@ -11,6 +11,7 @@ async fn main() -> anyhow::Result<()> {
         Some(cli::Commands::Install(install_args)) => cli::install::run(install_args),
         Some(cli::Commands::Upgrade(upgrade_args)) => cli::upgrade::run(upgrade_args).await,
         Some(cli::Commands::Uninstall(uninstall_args)) => cli::uninstall::run(uninstall_args),
+        Some(cli::Commands::User(user_args)) => cli::user::run(user_args).await,
         None => cli::serve::run(cli::serve::ServeArgs::default()).await,
     }
 }

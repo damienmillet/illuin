@@ -2,6 +2,7 @@ pub mod install;
 pub mod serve;
 pub mod uninstall;
 pub mod upgrade;
+pub mod user;
 
 use clap::{Parser, Subcommand};
 
@@ -24,4 +25,6 @@ pub enum Commands {
     Upgrade(upgrade::UpgradeArgs),
     /// Uninstall the Illuin systemd service (Linux only)
     Uninstall(uninstall::UninstallArgs),
+    /// Manage dashboard users
+    User(user::UserArgs),
 }
