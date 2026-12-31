@@ -2,7 +2,7 @@ use anyhow::{anyhow, Context};
 use clap::Args;
 use illuin_core::{Config, MonitorEntry};
 use illuin_storage::{SqliteStorage, Storage};
-use illuin_web::{build_router, AppState};
+use illuin_web::{build_router, mcp::McpConfig, AppState};
 use std::{path::Path, sync::Arc};
 use tracing_subscriber::EnvFilter;
 
@@ -73,6 +73,7 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
                 .as_ref()
                 .and_then(|config| config.server.admin_token.clone())
         }),
+        mcp: McpConfig::from_env(),
     };
 
     let app = build_router(state);

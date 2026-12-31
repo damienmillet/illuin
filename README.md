@@ -19,6 +19,7 @@ Self-hosted uptime monitor and status pages in Rust. A single static binary, zer
 - **ICMP ping** — multi-packet with loss tolerance
 - **SQLite embedded** — WAL mode, zero configuration
 - **REST API** — everything controllable via API
+- **MCP server** — read-only monitoring tools for AI agents over Streamable HTTP
 - **Dashboard** — server-rendered UI with HTMX, dark mode
 - **Notifications** — webhook, Discord, Slack, ntfy
 - **Anti-false-positives** — retry thresholds, deduplicated alerts
@@ -135,6 +136,9 @@ loss_tolerance_percent = 30
 | `ILLUIN_HOST` | Server bind address | `127.0.0.1` |
 | `ILLUIN_PORT` | Server port | `8080` |
 | `ILLUIN_ADMIN_TOKEN` | Bearer token for API auth | none |
+| `ILLUIN_MCP_TOKEN` | Dedicated bearer token required by every MCP request | none (MCP rejects requests) |
+| `ILLUIN_MCP_ALLOWED_HOSTS` | Comma-separated Host values accepted by MCP | `localhost,127.0.0.1,::1` |
+| `ILLUIN_MCP_ALLOWED_ORIGINS` | Comma-separated Origin values accepted by MCP | none |
 | `RUST_LOG` | Log level | `info` |
 
 ## API
@@ -164,6 +168,37 @@ Unknown routes return `404 Not Found`: a JSON body `{"error": "not found", "path
 | `GET` | `/api/incidents` | List ongoing incidents |
 | `GET` | `/healthz` | Liveness probe |
 | `GET` | `/readyz` | Readiness probe |
+
+## MCP
+
+Illuin exposes a stateless Model Context Protocol server over Streamable HTTP at `POST /mcp`. Every request, including `initialize` and `tools/list`, requires the dedicated token:
+
+```text
+Authorization: Bearer <ILLUIN_MCP_TOKEN>
+```
+
+The admin API token is not accepted. If `ILLUIN_MCP_TOKEN` is unset or invalid, MCP returns `401 Unauthorized`. Use a long random token, keep it out of URLs and logs, and serve MCP over HTTPS.
+
+Available read-only tools:
+
+- `list_monitors`
+- `get_monitor`
+- `global_status`
+- `list_incidents`
+- `get_checks`
+- `get_uptime`
+
+MCP responses redact basic-auth credentials, custom headers, URL credentials, and matching secret values. No write tools are exposed.
+
+For a remote agent, set `ILLUIN_MCP_ALLOWED_HOSTS` to the comma-separated public Host values used to reach Illuin. The SDK rejects other Host values to prevent DNS-rebinding attacks. If the client sends an `Origin` header, set `ILLUIN_MCP_ALLOWED_ORIGINS` to the comma-separated allowed origins.
+
+```bash
+export ILLUIN_MCP_TOKEN="replace-with-a-long-random-token"
+export ILLUIN_MCP_ALLOWED_HOSTS="illuin.example.com"
+export ILLUIN_MCP_ALLOWED_ORIGINS="https://agent.example.com"
+```
+
+The MCP endpoint uses the same server and port as the REST API and dashboard; no additional process or port is required.
 
 ## CLI
 
