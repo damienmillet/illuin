@@ -1165,6 +1165,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn check_reads_include_timings_and_redact_secrets() {
+        let state = test_state(Some(TOKEN)).await;
+        let monitor = test_monitor();
+        let id = monitor.id;
+        state.storage.create_monitor(&monitor).await.unwrap();
+        let details = CheckDetails {
+            dns_ms: Some(1),
+            connect_ms: Some(2),
+            tls_ms: None,
+            ttfb_ms: Some(4),
+            ..CheckDetails::default()
+        };
+        state
+            .storage
+            .record_check(&CheckResult::failure(
+                id,
+                7,
+                "secret-user super-secret-password super-secret-header".to_string(),
+                IncidentCause::Unknown,
+                details,
+            ))
+            .await
+            .unwrap();
+
+        let response = post(
+            state,
+            tool_call_body(1, "get_checks", json!({ "id": id, "limit": 10 })),
+            Some(TOKEN),
+            "localhost",
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_text(response).await;
+        assert!(!body.contains("super-secret-password"), "{body}");
+        assert!(!body.contains("super-secret-header"), "{body}");
+        assert!(!body.contains("secret-user"), "{body}");
+        assert!(body.contains(REDACTED), "{body}");
+        let body: Value = serde_json::from_str(&body).unwrap();
+        let details = &body["result"]["structuredContent"]["checks"][0]["details"];
+        assert_eq!(details["dns_ms"], 1);
+        assert_eq!(details["connect_ms"], 2);
+        assert!(details["tls_ms"].is_null());
+        assert_eq!(details["ttfb_ms"], 4);
+    }
+
+    #[tokio::test]
     async fn disallowed_host_is_rejected() {
         let response = post(
             test_state(Some(TOKEN)).await,
@@ -1362,9 +1409,30 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body: Value = serde_json::from_str(&body_text(response).await).unwrap();
         assert_ne!(body["result"]["isError"], Value::Bool(true), "{body}");
+        let details = &body["result"]["structuredContent"]["details"];
+        assert!(details["connect_ms"].is_number(), "{body}");
+        assert!(details["ttfb_ms"].is_number(), "{body}");
+        assert!(details["dns_ms"].is_null(), "{body}");
+        assert!(details["tls_ms"].is_null(), "{body}");
+        assert!(!body.to_string().contains("super-secret"));
         let checks = state.storage.get_checks(id, 10).await.unwrap();
         assert_eq!(checks.len(), 1);
         assert!(checks[0].success);
+
+        let response = post(
+            state.clone(),
+            tool_call_body(2, "get_checks", json!({ "id": id, "limit": 10 })),
+            Some(TOKEN),
+            "localhost",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = serde_json::from_str(&body_text(response).await).unwrap();
+        let details = &body["result"]["structuredContent"]["checks"][0]["details"];
+        assert!(details["connect_ms"].is_number(), "{body}");
+        assert!(details["ttfb_ms"].is_number(), "{body}");
+        assert!(details["dns_ms"].is_null(), "{body}");
+        assert!(details["tls_ms"].is_null(), "{body}");
 
         shutdown_tx.send(()).unwrap();
         server.await.unwrap();
@@ -1397,8 +1465,18 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let result: CheckResult = serde_json::from_str(&body_text(response).await).unwrap();
+        let body = body_text(response).await;
+        assert!(!body.contains("super-secret"), "{body}");
+        assert!(!body.contains("secret-user"), "{body}");
+        let result: CheckResult = serde_json::from_str(&body).unwrap();
         assert!(result.success);
+        assert_eq!(result.details.dns_ms, None);
+        assert!(result.details.connect_ms.is_some());
+        assert_eq!(result.details.tls_ms, None);
+        assert!(result.details.ttfb_ms.is_some());
+        let value: Value = serde_json::from_str(&body).unwrap();
+        assert!(value.get("config").is_none());
+        assert!(value.get("headers").is_none());
         assert_eq!(state.storage.get_checks(id, 10).await.unwrap().len(), 1);
 
         shutdown_tx.send(()).unwrap();
