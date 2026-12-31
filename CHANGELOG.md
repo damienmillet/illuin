@@ -5,6 +5,13 @@ All notable changes to Illuin will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.5](https://github.com/damienmillet/illuin/compare/v0.1.4...v0.1.5) (2026-12-31)
+
+
+### Bug Fixes
+
+* **ci:** replace musl.cc download with cross for musl release builds ([#62](https://github.com/damienmillet/illuin/issues/62)) ([5a4f380](https://github.com/damienmillet/illuin/commit/5a4f3806a39052c061b13a7cfb40ffa441e5e313)), refs [#61](https://github.com/damienmillet/illuin/issues/61)
+
 ## [0.1.4](https://github.com/damienmillet/illuin/compare/v0.1.3...v0.1.4) (2026-12-31)
 
 
