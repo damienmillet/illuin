@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="web/assets/logo-icon.svg" alt="Illuin logo" width="128"/>
+</p>
+
 # Illuin
 
 **Illuin knows when your services are ill.**
