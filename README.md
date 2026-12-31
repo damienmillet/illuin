@@ -177,6 +177,17 @@ timeout_seconds = 10
 | `ILLUIN_MCP_ALLOWED_ORIGINS` | Comma-separated Origin values accepted by MCP | none |
 | `RUST_LOG` | Log level | `info` |
 
+## HTTP Check Timings
+
+HTTP and HTTPS check results include a timing breakdown in `details`, persisted with the check and returned by the existing REST and MCP check responses. All values are non-negative integers in milliseconds:
+
+- `dns_ms`: hostname resolution time. It is `null` when the URL uses an IP address or resolution did not occur.
+- `connect_ms`: TCP connection time, measured independently of DNS.
+- `tls_ms`: TLS handshake time for HTTPS. It is `null` for plain HTTP or when the handshake did not occur.
+- `ttfb_ms`: time from the end of connection establishment (TCP for HTTP, TLS for HTTPS) to the first response byte.
+
+A phase that did not run is `null`, not zero. Fast local phases can legitimately measure `0`. These values come from the actual connection and response and are never derived from `latency_ms`. The existing `latency_ms` remains the total elapsed time until the final response headers. When redirects are followed, the detailed timings describe the final connection and response, while `latency_ms` covers the full redirect chain.
+
 ## TLS Certificate Monitors
 
 TLS monitors connect to `host` and `port` without a URL scheme, validate the certificate chain and hostname, and inspect the leaf certificate's expiration date. Chain validation uses the Mozilla roots embedded through `webpki-roots`; custom CA management is not currently exposed.

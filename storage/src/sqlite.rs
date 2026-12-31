@@ -688,4 +688,34 @@ mod tests {
 
         assert!(storage.get_push_token(monitor.id).await.unwrap().is_none());
     }
+
+    #[tokio::test]
+    async fn check_timing_details_survive_storage_roundtrip() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        storage.migrate().await.unwrap();
+        let monitor = push_monitor();
+        storage.create_monitor(&monitor).await.unwrap();
+        let details = CheckDetails {
+            dns_ms: Some(1),
+            connect_ms: Some(2),
+            tls_ms: None,
+            ttfb_ms: Some(4),
+            ..CheckDetails::default()
+        };
+        storage
+            .record_check(&CheckResult::success(monitor.id, 7, details))
+            .await
+            .unwrap();
+
+        let checks = storage.get_checks(monitor.id, 10).await.unwrap();
+
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].latency_ms, 7);
+        assert_eq!(checks[0].details.dns_ms, Some(1));
+        assert_eq!(checks[0].details.connect_ms, Some(2));
+        assert_eq!(checks[0].details.tls_ms, None);
+        assert_eq!(checks[0].details.ttfb_ms, Some(4));
+        let serialized = serde_json::to_value(&checks[0].details).unwrap();
+        assert!(serialized["tls_ms"].is_null());
+    }
 }
