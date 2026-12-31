@@ -73,6 +73,7 @@ ReadWritePaths={state_dir}
 Environment=RUST_LOG=info
 Environment=ILLUIN_HOST=127.0.0.1
 Environment=ILLUIN_PORT=8080
+EnvironmentFile=-{config_dir}/illuin.env
 
 [Install]
 WantedBy=multi-user.target

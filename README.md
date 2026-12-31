@@ -84,6 +84,8 @@ Open http://localhost:8080 to access the dashboard.
 
 Configuration is done via TOML file or environment variables.
 
+Illuin reads environment variables from the process environment only: `.env` files are **not** loaded automatically. When running as a systemd service, place them in `/etc/illuin/illuin.env` (loaded by the service via `EnvironmentFile`, see [Installation](#installation)).
+
 At startup, Illuin loads `illuin.toml` (or the file passed with `--config`). Configured monitors are created or updated by name without changing their IDs; monitors created through the API are left untouched. A missing config file is allowed, but an invalid one prevents startup.
 
 When the same setting is defined in several places, precedence is: CLI flag, environment variable, TOML file, then built-in default.
@@ -374,8 +376,16 @@ sudo systemctl enable --now illuin
 |---------|------|
 | Binary | `/usr/local/bin/illuin` |
 | Config | `/etc/illuin/illuin.toml` |
+| Environment file (optional) | `/etc/illuin/illuin.env` |
 | Data (SQLite) | `/var/lib/illuin/illuin.db` |
 | Service | `/etc/systemd/system/illuin.service` |
+
+The systemd service loads `/etc/illuin/illuin.env` if present (the `-` prefix makes it optional). Use it for secrets such as tokens, then reload and restart:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl restart illuin
+```
 
 #### ICMP ping privileges (Linux)
 
