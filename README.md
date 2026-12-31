@@ -83,6 +83,10 @@ Open http://localhost:8080 to access the dashboard.
 
 Configuration is done via TOML file or environment variables.
 
+At startup, Illuin loads `illuin.toml` (or the file passed with `--config`). Configured monitors are created or updated by name without changing their IDs; monitors created through the API are left untouched. A missing config file is allowed, but an invalid one prevents startup.
+
+When the same setting is defined in several places, precedence is: CLI flag, environment variable, TOML file, then built-in default.
+
 ### Example `illuin.toml`
 
 ```toml
