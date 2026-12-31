@@ -10,6 +10,7 @@ repository.workspace = true
 illuin-core = { path = "../core" }
 illuin-checker = { path = "../checker" }
 illuin-storage = { path = "../storage" }
+illuin-notify = { path = "../notify" }
 tokio.workspace = true
 tracing.workspace = true
 anyhow.workspace = true
@@ -29,5 +30,6 @@ jsonwebtoken = { version = "12", default-features = false, features = ["rust_cry
 reqwest.workspace = true
 
 [dev-dependencies]
+async-trait.workspace = true
 rand = "0.10"
 rsa = "0.10"

@@ -24,6 +24,32 @@ pub enum AcknowledgementOutcome {
     Resolved,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NotificationKind {
+    Initial,
+    Reminder,
+    Recovery,
+}
+
+impl NotificationKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Initial => "initial",
+            Self::Reminder => "reminder",
+            Self::Recovery => "recovery",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotificationDelivery {
+    pub incident_id: Uuid,
+    pub channel_key: String,
+    pub kind: NotificationKind,
+    pub last_attempt_at: jiff::Timestamp,
+    pub send_count: u32,
+}
+
 /// Storage backend trait.
 ///
 /// All operations are async. Implementations must be thread-safe.
@@ -131,6 +157,20 @@ pub trait Storage: Send + Sync {
 
     /// Increment the notification count for an incident.
     async fn increment_notification_count(&self, id: Uuid) -> anyhow::Result<()>;
+
+    async fn list_notification_deliveries(
+        &self,
+        incident_id: Uuid,
+    ) -> anyhow::Result<Vec<NotificationDelivery>>;
+
+    async fn record_notification_attempt(
+        &self,
+        incident_id: Uuid,
+        channel_key: &str,
+        kind: NotificationKind,
+        attempted_at: jiff::Timestamp,
+        sent: bool,
+    ) -> anyhow::Result<()>;
 
     // --- Uptime summaries ---
 

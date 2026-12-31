@@ -1,10 +1,12 @@
+use crate::notifications::NotificationRuntime;
 use anyhow::anyhow;
 use illuin_checker::create_checker;
 use illuin_core::{
     CheckDetails, CheckResult, IncidentCause, MaintenanceState, MaintenanceWindow, Monitor,
     MonitorConfig, MonitorState, Scheduler, StateMachine,
 };
-use illuin_storage::Storage;
+use illuin_notify::NotificationManager;
+use illuin_storage::{AcknowledgementOutcome, Storage};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use subtle::ConstantTimeEq;
@@ -40,6 +42,8 @@ pub struct MonitorRuntime {
     maintenance_interval: Duration,
     maintenance_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
     maintenance_lock: Arc<Mutex<()>>,
+    notifications: NotificationRuntime,
+    notification_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
 }
 
 impl MonitorRuntime {
@@ -53,6 +57,28 @@ impl MonitorRuntime {
             retention_days,
             Duration::from_secs(3600),
             Duration::from_secs(1),
+            NotificationRuntime::disabled(),
+        )
+    }
+
+    pub fn new_with_notifications(
+        storage: Arc<dyn Storage>,
+        retention_days: u32,
+        reminder_interval: Duration,
+        manager: NotificationManager,
+        channel_keys: Vec<String>,
+    ) -> Self {
+        Self::build(
+            storage,
+            retention_days,
+            Duration::from_secs(3600),
+            Duration::from_secs(1),
+            NotificationRuntime::new(
+                manager,
+                channel_keys,
+                reminder_interval,
+                Duration::from_secs(1),
+            ),
         )
     }
 
@@ -67,6 +93,7 @@ impl MonitorRuntime {
             retention_days,
             retention_interval,
             Duration::from_secs(1),
+            NotificationRuntime::disabled(),
         )
     }
 
@@ -75,7 +102,30 @@ impl MonitorRuntime {
         storage: Arc<dyn Storage>,
         maintenance_interval: Duration,
     ) -> Self {
-        Self::build(storage, 90, Duration::from_secs(3600), maintenance_interval)
+        Self::build(
+            storage,
+            90,
+            Duration::from_secs(3600),
+            maintenance_interval,
+            NotificationRuntime::disabled(),
+        )
+    }
+
+    #[cfg(test)]
+    fn new_with_notification_intervals(
+        storage: Arc<dyn Storage>,
+        manager: NotificationManager,
+        channel_keys: Vec<String>,
+        reminder_interval: Duration,
+        poll_interval: Duration,
+    ) -> Self {
+        Self::build(
+            storage,
+            90,
+            Duration::from_secs(3600),
+            Duration::from_secs(1),
+            NotificationRuntime::new(manager, channel_keys, reminder_interval, poll_interval),
+        )
     }
 
     fn build(
@@ -83,6 +133,7 @@ impl MonitorRuntime {
         retention_days: u32,
         retention_interval: Duration,
         maintenance_interval: Duration,
+        notifications: NotificationRuntime,
     ) -> Self {
         let (check_tx, mut check_rx) = mpsc::channel::<(Monitor, CheckResult)>(1024);
         let scheduler = Arc::new(Scheduler::new(check_tx));
@@ -91,6 +142,7 @@ impl MonitorRuntime {
         let consumer_storage = storage.clone();
         let consumer_state_machine = state_machine.clone();
         let consumer_maintenance_lock = maintenance_lock.clone();
+        let consumer_notifications = notifications.clone();
 
         tokio::spawn(async move {
             while let Some((monitor, result)) = check_rx.recv().await {
@@ -100,6 +152,7 @@ impl MonitorRuntime {
                     &monitor,
                     &result,
                     &consumer_maintenance_lock,
+                    &consumer_notifications,
                 )
                 .await
                 {
@@ -122,6 +175,8 @@ impl MonitorRuntime {
             maintenance_interval,
             maintenance_task: Arc::new(Mutex::new(None)),
             maintenance_lock,
+            notifications,
+            notification_task: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -134,6 +189,13 @@ impl MonitorRuntime {
         self.reconcile_maintenance_at(jiff::Timestamp::now(), false)
             .await?;
         self.start_maintenance().await;
+        if let Err(error) = self
+            .reconcile_notifications_at(jiff::Timestamp::now())
+            .await
+        {
+            tracing::error!(%error, "Failed to reconcile notifications");
+        }
+        self.start_notifications().await;
         let monitors = self.storage.list_monitors().await?;
         for monitor in monitors {
             if !monitor.enabled {
@@ -195,11 +257,44 @@ impl MonitorRuntime {
         }));
     }
 
+    async fn start_notifications(&self) {
+        if !self.notifications.has_channels() {
+            return;
+        }
+        let mut current_task = self.notification_task.lock().await;
+        if current_task.is_some() {
+            return;
+        }
+        let runtime = self.clone();
+        let poll_interval = self.notifications.poll_interval();
+        *current_task = Some(tokio::spawn(async move {
+            let start = tokio::time::Instant::now() + poll_interval;
+            let mut interval = tokio::time::interval_at(start, poll_interval);
+            loop {
+                interval.tick().await;
+                if let Err(error) = runtime
+                    .reconcile_notifications_at(jiff::Timestamp::now())
+                    .await
+                {
+                    tracing::error!(%error, "Failed to reconcile notifications");
+                }
+            }
+        }));
+    }
+
+    async fn reconcile_notifications_at(&self, now: jiff::Timestamp) -> anyhow::Result<()> {
+        let _guard = self.maintenance_lock.lock().await;
+        self.notifications.reconcile_all(&self.storage, now).await
+    }
+
     pub async fn stop(&self) {
         if let Some(task) = self.retention_task.lock().await.take() {
             task.abort();
         }
         if let Some(task) = self.maintenance_task.lock().await.take() {
+            task.abort();
+        }
+        if let Some(task) = self.notification_task.lock().await.take() {
             task.abort();
         }
         self.scheduler.stop().await;
@@ -463,8 +558,14 @@ impl MonitorRuntime {
             cause: None,
             details: CheckDetails::default(),
         };
-        let recorded =
-            process_result_locked(&self.storage, &self.state_machine, &monitor, &result).await?;
+        let recorded = process_result_locked(
+            &self.storage,
+            &self.state_machine,
+            &monitor,
+            &result,
+            &self.notifications,
+        )
+        .await?;
         Ok(if recorded {
             HeartbeatOutcome::Recorded
         } else {
@@ -492,6 +593,11 @@ impl MonitorRuntime {
             .await
     }
 
+    pub async fn acknowledge_incident(&self, id: Uuid) -> anyhow::Result<AcknowledgementOutcome> {
+        let _guard = self.maintenance_lock.lock().await;
+        self.storage.acknowledge_incident(id).await
+    }
+
     pub async fn run_now(&self, id: Uuid) -> anyhow::Result<Option<CheckResult>> {
         let Some(monitor) = self.storage.get_monitor(id).await? else {
             return Ok(None);
@@ -509,6 +615,7 @@ impl MonitorRuntime {
             &monitor,
             &result,
             &self.maintenance_lock,
+            &self.notifications,
         )
         .await?;
         if !recorded {
@@ -655,9 +762,10 @@ async fn process_result(
     monitor: &Monitor,
     result: &CheckResult,
     maintenance_lock: &Arc<Mutex<()>>,
+    notifications: &NotificationRuntime,
 ) -> anyhow::Result<bool> {
     let _guard = maintenance_lock.lock().await;
-    process_result_locked(storage, state_machine, monitor, result).await
+    process_result_locked(storage, state_machine, monitor, result, notifications).await
 }
 
 async fn process_result_locked(
@@ -665,6 +773,7 @@ async fn process_result_locked(
     state_machine: &Arc<Mutex<StateMachine>>,
     monitor: &Monitor,
     result: &CheckResult,
+    notifications: &NotificationRuntime,
 ) -> anyhow::Result<bool> {
     if matches!(
         storage.get_monitor_state(monitor.id).await?,
@@ -679,9 +788,23 @@ async fn process_result_locked(
     let new_state = transition.new_state;
     if let Some(incident) = transition.create_incident {
         storage.create_incident(&incident).await?;
+        notifications
+            .reconcile_incident(storage, monitor, &incident, result.timestamp)
+            .await;
     }
     if let Some(incident_id) = transition.resolve_incident {
         storage.resolve_incident(incident_id).await?;
+        match storage.get_incident(incident_id).await {
+            Ok(Some(incident)) => {
+                notifications
+                    .reconcile_incident(storage, monitor, &incident, result.timestamp)
+                    .await;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::error!(%incident_id, %error, "Failed to load resolved incident for notification");
+            }
+        }
     }
     if state_changed {
         storage.set_monitor_state(monitor.id, new_state).await?;
@@ -692,6 +815,7 @@ async fn process_result_locked(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::notifications::test_support::{count, manager, CallLog};
     use illuin_core::{DnsRecordType, MaintenanceRecurrence, MonitorConfig, MonitorType};
     use illuin_storage::SqliteStorage;
 
@@ -886,6 +1010,7 @@ mod tests {
             &monitor,
             &result,
             &runtime.maintenance_lock,
+            &runtime.notifications,
         )
         .await
         .unwrap();
@@ -1010,6 +1135,7 @@ mod tests {
             &monitor,
             &degraded,
             &runtime.maintenance_lock,
+            &runtime.notifications,
         )
         .await
         .unwrap();
@@ -1020,6 +1146,7 @@ mod tests {
             &monitor,
             &degraded,
             &runtime.maintenance_lock,
+            &runtime.notifications,
         )
         .await
         .unwrap();
@@ -1051,6 +1178,7 @@ mod tests {
             &monitor,
             &failure,
             &runtime.maintenance_lock,
+            &runtime.notifications,
         )
         .await
         .unwrap();
@@ -1060,6 +1188,7 @@ mod tests {
             &monitor,
             &failure,
             &runtime.maintenance_lock,
+            &runtime.notifications,
         )
         .await
         .unwrap();
@@ -1074,6 +1203,7 @@ mod tests {
             &monitor,
             &CheckResult::success(monitor.id, 1, CheckDetails::default()),
             &runtime.maintenance_lock,
+            &runtime.notifications,
         )
         .await
         .unwrap();
@@ -1105,6 +1235,7 @@ mod tests {
             &monitor,
             &failure,
             &runtime.maintenance_lock,
+            &runtime.notifications,
         )
         .await
         .unwrap();
@@ -1145,6 +1276,7 @@ mod tests {
             &monitor,
             &failure,
             &runtime.maintenance_lock,
+            &runtime.notifications,
         )
         .await
         .unwrap();
@@ -1181,6 +1313,7 @@ mod tests {
             &monitor,
             &CheckResult::success(monitor.id, 1, CheckDetails::default()),
             &runtime.maintenance_lock,
+            &runtime.notifications,
         )
         .await
         .unwrap();
@@ -1277,6 +1410,83 @@ mod tests {
             .to_string()
             .contains("Maintenance window monitor does not exist"));
         assert!(storage.list_maintenance_windows().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn result_delivery_wires_initial_and_recovery_without_channel_failures_propagating() {
+        let storage: Arc<dyn Storage> = Arc::new(SqliteStorage::new_in_memory().await.unwrap());
+        storage.migrate().await.unwrap();
+        let calls = CallLog::default();
+        let runtime = MonitorRuntime::new_with_notification_intervals(
+            storage.clone(),
+            manager(&calls, true),
+            vec!["a".to_string(), "b".to_string()],
+            Duration::from_secs(60),
+            Duration::from_secs(3600),
+        );
+        let mut monitor = monitor();
+        monitor.retries = 1;
+        runtime.create_monitor(monitor.clone()).await.unwrap();
+        let mut failure = CheckResult::failure(
+            monitor.id,
+            1,
+            "Timeout".to_string(),
+            IncidentCause::Timeout,
+            CheckDetails::default(),
+        );
+        failure.timestamp = jiff::Timestamp::from_second(1_767_225_600).unwrap();
+
+        let recorded = process_result(
+            &storage,
+            &runtime.state_machine,
+            &monitor,
+            &failure,
+            &runtime.maintenance_lock,
+            &runtime.notifications,
+        )
+        .await
+        .unwrap();
+        assert!(recorded);
+        assert_eq!(storage.get_checks(monitor.id, 10).await.unwrap().len(), 1);
+        assert_eq!(storage.list_ongoing_incidents().await.unwrap().len(), 1);
+        assert_eq!(
+            storage.get_monitor_state(monitor.id).await.unwrap(),
+            Some(MonitorState::Down)
+        );
+        assert_eq!(count(&calls, "incident:a").await, 1);
+        assert_eq!(count(&calls, "incident:b").await, 1);
+        assert_eq!(
+            storage.list_ongoing_incidents().await.unwrap()[0].notifications_sent,
+            1
+        );
+
+        let mut success = CheckResult::success(monitor.id, 1, CheckDetails::default());
+        success.timestamp = jiff::Timestamp::from_second(1_767_225_660).unwrap();
+        let recorded = process_result(
+            &storage,
+            &runtime.state_machine,
+            &monitor,
+            &success,
+            &runtime.maintenance_lock,
+            &runtime.notifications,
+        )
+        .await
+        .unwrap();
+        assert!(recorded);
+        assert_eq!(storage.get_checks(monitor.id, 10).await.unwrap().len(), 2);
+        assert!(storage.list_ongoing_incidents().await.unwrap().is_empty());
+        assert_eq!(
+            storage.get_monitor_state(monitor.id).await.unwrap(),
+            Some(MonitorState::Up)
+        );
+        assert_eq!(count(&calls, "recovery:a").await, 1);
+        assert_eq!(count(&calls, "recovery:b").await, 1);
+        assert_eq!(count(&calls, "incident:a").await, 1);
+        assert_eq!(
+            storage.list_incidents(monitor.id).await.unwrap()[0].notifications_sent,
+            2
+        );
+        runtime.stop().await;
     }
 
     #[tokio::test]

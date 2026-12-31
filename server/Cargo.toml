@@ -14,6 +14,7 @@ path = "src/main.rs"
 illuin-core = { path = "../core" }
 illuin-storage = { path = "../storage" }
 illuin-web = { path = "../web" }
+illuin-notify = { path = "../notify" }
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

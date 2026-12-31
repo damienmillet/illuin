@@ -17,6 +17,8 @@ pub struct Config {
     pub maintenance: Vec<MaintenanceWindow>,
     #[serde(default)]
     pub notifications: Vec<NotificationConfig>,
+    #[serde(default)]
+    pub reminders: ReminderConfig,
 }
 
 /// HTTP server configuration.
@@ -143,6 +145,24 @@ pub enum NotificationConfig {
     Ntfy { topic_url: String },
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReminderConfig {
+    #[serde(default = "default_reminder_interval")]
+    pub interval_seconds: u64,
+}
+
+impl Default for ReminderConfig {
+    fn default() -> Self {
+        Self {
+            interval_seconds: default_reminder_interval(),
+        }
+    }
+}
+
+fn default_reminder_interval() -> u64 {
+    300
+}
+
 /// Configuration error with line information.
 #[derive(Debug)]
 pub struct ConfigError {
@@ -210,6 +230,13 @@ impl Config {
         if self.database.retention_days == 0 {
             errors.push(ConfigError {
                 message: "Retention days must be at least 1".to_string(),
+                line: None,
+            });
+        }
+
+        if self.reminders.interval_seconds == 0 {
+            errors.push(ConfigError {
+                message: "Reminder interval must be at least 1 second".to_string(),
                 line: None,
             });
         }
@@ -554,6 +581,30 @@ timezone = "Europe/Paris"
         );
         assert_eq!(config.maintenance[0].recurrence.as_str(), "daily");
         assert_eq!(config.maintenance[0].timezone, "Europe/Paris");
+    }
+
+    #[test]
+    fn test_reminder_configuration_defaults_and_validation() {
+        let config = Config::parse(
+            r#"
+[reminders]
+interval_seconds = 42
+
+[[notifications]]
+type = "webhook"
+url = "https://hooks.example.com/illuin"
+"#,
+        )
+        .expect("Reminder config should parse");
+        assert_eq!(config.reminders.interval_seconds, 42);
+        assert_eq!(config.notifications.len(), 1);
+        assert_eq!(Config::parse("").unwrap().reminders.interval_seconds, 300);
+
+        let result = Config::parse("[reminders]\ninterval_seconds = 0");
+        assert!(result
+            .unwrap_err()
+            .iter()
+            .any(|error| error.message.contains("Reminder interval")));
     }
 
     #[test]

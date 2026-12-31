@@ -4,6 +4,7 @@ pub mod api;
 pub mod dashboard;
 pub mod health;
 pub mod mcp;
+pub mod notifications;
 pub mod runtime;
 
 use axum::{
