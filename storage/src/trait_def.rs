@@ -17,6 +17,13 @@ pub struct PushTokenRecord {
     pub last_heartbeat_at: Option<jiff::Timestamp>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcknowledgementOutcome {
+    Acknowledged,
+    NotFound,
+    Resolved,
+}
+
 /// Storage backend trait.
 ///
 /// All operations are async. Implementations must be thread-safe.
@@ -120,7 +127,7 @@ pub trait Storage: Send + Sync {
     async fn resolve_incident(&self, id: Uuid) -> anyhow::Result<()>;
 
     /// Acknowledge an incident (stops reminders).
-    async fn acknowledge_incident(&self, id: Uuid) -> anyhow::Result<()>;
+    async fn acknowledge_incident(&self, id: Uuid) -> anyhow::Result<AcknowledgementOutcome>;
 
     /// Increment the notification count for an incident.
     async fn increment_notification_count(&self, id: Uuid) -> anyhow::Result<()>;

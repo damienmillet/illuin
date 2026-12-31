@@ -326,6 +326,14 @@ curl -X POST http://localhost:8080/api/push/<monitor-id> \
 
 A valid heartbeat returns `204 No Content` and records a successful check. Missing, invalid, or unknown credentials return `401`; heartbeats for disabled or paused monitors return `409`. Once the interval plus grace period elapses without a valid heartbeat, the normal retry and incident lifecycle applies. A later valid heartbeat resolves the incident.
 
+## Incident Acknowledgement
+
+An authenticated operator can acknowledge an ongoing incident with `POST /api/incidents/{id}/acknowledge`. The `200` response is the updated incident with `acknowledged: true`. Repeating the request is idempotent and does not create another state change or notification. Unknown incident IDs return `404`, resolved incidents return `409`, and missing or invalid admin credentials return `401`.
+
+`GET /api/incidents/{id}` returns the incident detail, including `acknowledged` and `resolved_at`. The existing `GET /api/incidents` list remains limited to ongoing incidents and also includes `acknowledged`. Acknowledgement is persisted in SQLite and never resolves an incident; resolution remains driven by a successful check.
+
+The persistent flag is the opt-out signal for the separate prolonged-down reminder scheduler, which must skip acknowledged incidents. Reminder scheduling is not added by this endpoint.
+
 ## API
 
 All API endpoints require `Authorization: Bearer <token>` header when `ILLUIN_ADMIN_TOKEN` is set, except the dedicated push heartbeat endpoint, which requires its own push token.
@@ -364,6 +372,8 @@ Unknown routes return `404 Not Found`: a JSON body `{"error": "not found", "path
 |--------|----------|-------------|
 | `GET` | `/api/status` | Global status summary |
 | `GET` | `/api/incidents` | List ongoing incidents |
+| `GET` | `/api/incidents/{id}` | Get an incident, including acknowledgement and resolution fields |
+| `POST` | `/api/incidents/{id}/acknowledge` | Acknowledge an ongoing incident idempotently |
 | `GET` | `/healthz` | Liveness probe |
 | `GET` | `/readyz` | Readiness probe |
 

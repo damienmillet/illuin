@@ -12,8 +12,9 @@ use axum::{
     Router,
 };
 use illuin_core::{
-    is_supported_latency_period, LatencySummary, MaintenanceWindow, Monitor, MonitorState,
+    is_supported_latency_period, Incident, LatencySummary, MaintenanceWindow, Monitor, MonitorState,
 };
+use illuin_storage::AcknowledgementOutcome;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -42,6 +43,11 @@ pub fn routes(state: AppState) -> Router {
                 .delete(delete_maintenance_window),
         )
         .route("/api/incidents", get(list_incidents))
+        .route("/api/incidents/{id}", get(get_incident))
+        .route(
+            "/api/incidents/{id}/acknowledge",
+            post(acknowledge_incident),
+        )
         .route("/api/status", get(global_status))
         .with_state(state)
 }
@@ -448,6 +454,46 @@ async fn list_incidents(
     Ok(Json(IncidentListResponse { incidents }))
 }
 
+async fn get_incident(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Incident>, StatusCode> {
+    verify_token(&headers, &state)?;
+    let incident = state
+        .storage
+        .get_incident(id)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(Json(incident))
+}
+
+async fn acknowledge_incident(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Incident>, StatusCode> {
+    verify_token(&headers, &state)?;
+    match state
+        .storage
+        .acknowledge_incident(id)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    {
+        AcknowledgementOutcome::Acknowledged => {}
+        AcknowledgementOutcome::NotFound => return Err(StatusCode::NOT_FOUND),
+        AcknowledgementOutcome::Resolved => return Err(StatusCode::CONFLICT),
+    }
+    let incident = state
+        .storage
+        .get_incident(id)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(incident))
+}
+
 #[derive(Serialize)]
 struct GlobalStatusResponse {
     status: String,
@@ -497,7 +543,9 @@ mod tests {
         http::{header, Request},
         response::Response,
     };
-    use illuin_core::{CheckDetails, CheckResult, IncidentCause};
+    use illuin_core::{
+        CheckDetails, CheckResult, Incident, IncidentCause, MonitorConfig, MonitorType,
+    };
     use illuin_storage::{SqliteStorage, Storage};
     use serde_json::Value;
     use sha2::{Digest, Sha256};
@@ -671,6 +719,102 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[tokio::test]
+    async fn incident_acknowledgement_rest_is_idempotent_and_preserves_resolution() {
+        let (app, storage) = test_app().await;
+        let monitor = Monitor::new(
+            "Incident target".to_string(),
+            MonitorType::Push,
+            MonitorConfig::Push { grace_seconds: 30 },
+        );
+        storage.create_monitor(&monitor).await.unwrap();
+        let incident = Incident::new(
+            monitor.id,
+            IncidentCause::Timeout,
+            "Service unavailable".to_string(),
+        );
+        storage.create_incident(&incident).await.unwrap();
+        let incident_uri = format!("/api/incidents/{}", incident.id);
+        let acknowledge_uri = format!("{incident_uri}/acknowledge");
+
+        let response = send(
+            &app,
+            Request::post(&acknowledge_uri).body(Body::empty()).unwrap(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let response = send(
+            &app,
+            Request::post(&acknowledge_uri)
+                .header(header::AUTHORIZATION, "Bearer wrong-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let response = send(&app, admin_request("POST", &acknowledge_uri, None)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let first = read_json(response).await;
+        assert_eq!(first["id"], incident.id.to_string());
+        assert!(first["acknowledged"].as_bool().unwrap());
+        assert!(first["resolved_at"].is_null());
+
+        let response = send(&app, admin_request("POST", &acknowledge_uri, None)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let second = read_json(response).await;
+        assert_eq!(second, first);
+
+        let response = send(&app, admin_request("GET", &incident_uri, None)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(read_json(response).await["acknowledged"].as_bool().unwrap());
+        let response = send(&app, admin_request("GET", "/api/incidents", None)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let listed = read_json(response).await;
+        assert_eq!(listed["incidents"].as_array().unwrap().len(), 1);
+        assert!(listed["incidents"][0]["acknowledged"].as_bool().unwrap());
+
+        let unknown_uri = format!("/api/incidents/{}", Uuid::new_v4());
+        let response = send(
+            &app,
+            admin_request("POST", &format!("{unknown_uri}/acknowledge"), None),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let response = send(&app, admin_request("GET", &unknown_uri, None)).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+        storage.resolve_incident(incident.id).await.unwrap();
+        let resolved_at = storage
+            .get_incident(incident.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .resolved_at;
+        assert!(resolved_at.is_some());
+        let response = send(&app, admin_request("POST", &acknowledge_uri, None)).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            storage
+                .get_incident(incident.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .resolved_at,
+            resolved_at
+        );
+
+        let response = send(&app, admin_request("GET", &incident_uri, None)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(!read_json(response).await["resolved_at"].is_null());
+        let response = send(&app, admin_request("GET", "/api/incidents", None)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(read_json(response).await["incidents"]
+            .as_array()
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]
