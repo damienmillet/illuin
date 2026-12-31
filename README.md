@@ -21,8 +21,14 @@ Self-hosted uptime monitor and status pages in Rust. A single static binary, zer
 ## Quick Start
 
 ```bash
-# Download the binary
+# Download the binary for your platform
+# Linux x86_64:
 curl -L https://github.com/damienmillet/illuin/releases/latest/download/illuin-x86_64-unknown-linux-musl -o illuin
+# Linux ARM64 (Raspberry Pi 5, etc.):
+# curl -L https://github.com/damienmillet/illuin/releases/latest/download/illuin-aarch64-unknown-linux-musl -o illuin
+# macOS Apple Silicon:
+# curl -L https://github.com/damienmillet/illuin/releases/latest/download/illuin-aarch64-apple-darwin -o illuin
+
 chmod +x illuin
 
 # Create a config file
@@ -156,6 +162,16 @@ For static musl build:
 rustup target add x86_64-unknown-linux-musl
 cargo build --release --target x86_64-unknown-linux-musl
 ```
+
+## Releases
+
+Releases are automated via [release-please](https://github.com/googleapis/release-please). Merging conventional commits (`feat:`, `fix:`, etc.) into `main` triggers a release PR. When merged, the release workflow builds binaries for:
+
+| Platform | Target | Asset Name |
+|----------|--------|------------|
+| Linux x86_64 | `x86_64-unknown-linux-musl` | `illuin-x86_64-unknown-linux-musl` |
+| Linux ARM64 (RPi 5) | `aarch64-unknown-linux-musl` | `illuin-aarch64-unknown-linux-musl` |
+| macOS Apple Silicon | `aarch64-apple-darwin` | `illuin-aarch64-apple-darwin` |
 
 ## Architecture
 
