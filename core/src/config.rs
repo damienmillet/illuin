@@ -164,6 +164,11 @@ pub enum NotificationConfig {
         #[serde(default)]
         tls: SmtpTlsMode,
     },
+    Telegram {
+        chat_id: String,
+        #[serde(default = "default_telegram_token_env")]
+        token_env: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -185,6 +190,10 @@ fn default_smtp_username_env() -> String {
 
 fn default_smtp_password_env() -> String {
     "ILLUIN_SMTP_PASSWORD".to_string()
+}
+
+fn default_telegram_token_env() -> String {
+    "ILLUIN_TELEGRAM_BOT_TOKEN".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -233,6 +242,18 @@ fn valid_email(value: &str) -> bool {
         && value
             .chars()
             .all(|character| !character.is_whitespace() && !character.is_control())
+}
+
+fn valid_telegram_chat_id(value: &str) -> bool {
+    if let Ok(id) = value.parse::<i64>() {
+        return id != 0;
+    }
+    value.strip_prefix('@').is_some_and(|username| {
+        (5..=32).contains(&username.len())
+            && username
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    })
 }
 
 impl Config {
@@ -341,6 +362,24 @@ impl Config {
                 errors.push(error(
                     "credential environment variable names cannot be empty".to_string(),
                 ));
+            }
+        }
+
+        for (index, notification) in self.notifications.iter().enumerate() {
+            let NotificationConfig::Telegram { chat_id, token_env } = notification else {
+                continue;
+            };
+            let error = |message: String| ConfigError {
+                message: format!("Notification channel {index} Telegram: {message}"),
+                line: None,
+            };
+            if !valid_telegram_chat_id(chat_id) {
+                errors.push(error(
+                    "chat_id must be a non-zero integer or a valid @channel_username".to_string(),
+                ));
+            }
+            if token_env.trim().is_empty() {
+                errors.push(error("token_env cannot be empty".to_string()));
             }
         }
 
@@ -724,6 +763,37 @@ tls = "none"
             ),
             valid.replace("two@example.com", "invalid"),
             valid.replace("tls = \"none\"", "tls = \"invalid\""),
+        ];
+        for content in invalid {
+            assert!(Config::parse(&content).is_err(), "{content}");
+        }
+    }
+
+    #[test]
+    fn test_telegram_configuration_validation() {
+        let valid = r#"
+[[notifications]]
+type = "telegram"
+chat_id = "-100123456789"
+"#;
+        let config = Config::parse(valid).expect("Telegram config should parse");
+        let NotificationConfig::Telegram { chat_id, token_env } = &config.notifications[0] else {
+            panic!("Expected Telegram config");
+        };
+        assert_eq!(chat_id, "-100123456789");
+        assert_eq!(token_env, "ILLUIN_TELEGRAM_BOT_TOKEN");
+        assert!(Config::parse(&valid.replace("-100123456789", "@illuin_alerts")).is_ok());
+
+        let invalid = [
+            valid.replace("chat_id = \"-100123456789\"\n", ""),
+            valid.replace("-100123456789", "0"),
+            valid.replace("-100123456789", "not-a-chat"),
+            valid.replace("-100123456789", "@tiny"),
+            valid.replace("-100123456789", "@bad-name"),
+            valid.replace(
+                "chat_id = \"-100123456789\"",
+                "chat_id = \"-100123456789\"\ntoken_env = \"\"",
+            ),
         ];
         for content in invalid {
             assert!(Config::parse(&content).is_err(), "{content}");

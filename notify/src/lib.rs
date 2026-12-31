@@ -1,8 +1,10 @@
 //! Notification channels for Illuin.
 
 mod smtp;
+mod telegram;
 
 pub use smtp::{SmtpNotifier, SmtpNotifierConfig};
+pub use telegram::{TelegramNotifier, TelegramNotifierConfig};
 
 use async_trait::async_trait;
 use illuin_core::{Incident, Monitor};
