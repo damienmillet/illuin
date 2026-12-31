@@ -5,6 +5,19 @@ All notable changes to Illuin will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.6](https://github.com/damienmillet/illuin/compare/v0.1.5...v0.1.6) (2026-12-31)
+
+
+### Bug Fixes
+
+* handle 404 for unknown routes with JSON/HTML fallback ([#68](https://github.com/damienmillet/illuin/issues/68)) ([a6150e5](https://github.com/damienmillet/illuin/commit/a6150e5927253b6c0b4b285b2550abd9311a16b3))
+* load TOML configuration at startup ([#69](https://github.com/damienmillet/illuin/issues/69)) ([982d4d8](https://github.com/damienmillet/illuin/commit/982d4d8f955e3d97afcf9f5be72a6fadd5dad1b9))
+
+
+### Documentation
+
+* add logo icon to README ([#64](https://github.com/damienmillet/illuin/issues/64)) ([26185c1](https://github.com/damienmillet/illuin/commit/26185c1353f2e59597f6572049610dfa9ff913e4))
+
 ## [0.1.5](https://github.com/damienmillet/illuin/compare/v0.1.4...v0.1.5) (2026-12-31)
 
 
