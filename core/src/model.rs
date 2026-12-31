@@ -211,6 +211,17 @@ impl Monitor {
                     errors.push("ICMP loss tolerance cannot exceed 100%".to_string());
                 }
             }
+            MonitorConfig::Tls { host, port, .. } => {
+                if host.trim().is_empty() {
+                    errors.push("TLS host cannot be empty".to_string());
+                }
+                if host.contains("://") {
+                    errors.push("TLS host must not include a URL scheme".to_string());
+                }
+                if *port == 0 {
+                    errors.push("TLS port cannot be 0".to_string());
+                }
+            }
             MonitorConfig::Dns {
                 host,
                 record_type,
@@ -336,6 +347,12 @@ pub enum MonitorConfig {
         #[serde(default = "default_loss_tolerance")]
         loss_tolerance_percent: u8,
     },
+    Tls {
+        host: String,
+        port: u16,
+        #[serde(default = "default_tls_warning_days")]
+        warning_days: u32,
+    },
     Dns {
         host: String,
         record_type: DnsRecordType,
@@ -365,6 +382,9 @@ fn default_loss_tolerance() -> u8 {
 }
 fn default_push_grace() -> u64 {
     30
+}
+fn default_tls_warning_days() -> u32 {
+    21
 }
 
 /// Result of a single check execution.
@@ -420,6 +440,8 @@ pub struct CheckDetails {
     pub connect_ms: Option<u64>,
     pub tls_ms: Option<u64>,
     pub ttfb_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<MonitorState>,
     #[serde(default)]
     pub extra: std::collections::HashMap<String, String>,
 }
@@ -788,5 +810,34 @@ mod tests {
         assert!(errors.iter().any(|error| error.contains("host")));
         assert!(errors.iter().any(|error| error.contains("IP:port")));
         assert!(errors.iter().any(|error| error.contains("IPv4")));
+    }
+
+    #[test]
+    fn test_monitor_config_tls_defaults_and_validation() {
+        let config: MonitorConfig =
+            serde_json::from_str(r#"{"type":"tls","host":"localhost","port":443}"#).unwrap();
+        match &config {
+            MonitorConfig::Tls {
+                host,
+                port,
+                warning_days,
+            } => {
+                assert_eq!(host, "localhost");
+                assert_eq!(*port, 443);
+                assert_eq!(*warning_days, 21);
+            }
+            _ => panic!("Expected Tls config"),
+        }
+
+        let mut monitor = Monitor::new("TLS".to_string(), MonitorType::Tls, config);
+        assert!(monitor.validate().is_ok());
+        monitor.config = MonitorConfig::Tls {
+            host: "https://localhost".to_string(),
+            port: 0,
+            warning_days: 21,
+        };
+        let errors = monitor.validate().unwrap_err();
+        assert!(errors.iter().any(|error| error.contains("scheme")));
+        assert!(errors.iter().any(|error| error.contains("port")));
     }
 }

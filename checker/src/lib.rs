@@ -4,6 +4,7 @@ pub mod dns;
 pub mod http;
 pub mod icmp;
 pub mod tcp;
+pub mod tls;
 
 use async_trait::async_trait;
 use illuin_core::{CheckResult, Monitor};
@@ -36,6 +37,7 @@ pub fn create_checker(monitor: &Monitor) -> Box<dyn Checker> {
         illuin_core::MonitorConfig::Http { .. } => Box::new(http::HttpChecker::new()),
         illuin_core::MonitorConfig::Tcp { .. } => Box::new(tcp::TcpChecker::new()),
         illuin_core::MonitorConfig::Icmp { .. } => Box::new(icmp::IcmpChecker::new()),
+        illuin_core::MonitorConfig::Tls { .. } => Box::new(tls::TlsChecker::new()),
         illuin_core::MonitorConfig::Dns { .. } => Box::new(dns::DnsChecker::new()),
         illuin_core::MonitorConfig::Push { .. } => Box::new(UnavailableChecker),
     }

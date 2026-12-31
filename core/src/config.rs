@@ -110,6 +110,7 @@ impl MonitorEntry {
             MonitorConfig::Http { .. } => MonitorType::Http,
             MonitorConfig::Tcp { .. } => MonitorType::Tcp,
             MonitorConfig::Icmp { .. } => MonitorType::Icmp,
+            MonitorConfig::Tls { .. } => MonitorType::Tls,
             MonitorConfig::Dns { .. } => MonitorType::Dns,
             MonitorConfig::Push { .. } => MonitorType::Push,
         };
@@ -417,6 +418,38 @@ timeout_seconds = 5
                 assert_eq!(resolver.as_deref(), Some("127.0.0.1:5353"));
             }
             _ => panic!("Expected Dns config"),
+        }
+    }
+
+    #[test]
+    fn test_parse_tls_monitor() {
+        let config = Config::parse(
+            r#"
+[[monitors]]
+name = "Website certificate"
+type = "tls"
+host = "example.com"
+port = 443
+warning_days = 14
+interval_seconds = 3600
+timeout_seconds = 10
+"#,
+        )
+        .expect("TLS config should parse");
+
+        let monitor = config.monitors[0].to_monitor();
+        assert_eq!(monitor.monitor_type, MonitorType::Tls);
+        match monitor.config {
+            MonitorConfig::Tls {
+                host,
+                port,
+                warning_days,
+            } => {
+                assert_eq!(host, "example.com");
+                assert_eq!(port, 443);
+                assert_eq!(warning_days, 14);
+            }
+            _ => panic!("Expected Tls config"),
         }
     }
 }

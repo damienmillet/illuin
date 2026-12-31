@@ -12,7 +12,7 @@ Thank you for your interest in contributing to Illuin!
 
 ```
 core/      — Domain model, scheduler, state machine
-checker/   — HTTP, TCP, ICMP, DNS check implementations
+checker/   — HTTP, TCP, ICMP, DNS, TLS check implementations
 notify/    — Notification channels (webhook, Discord, Slack, ntfy)
 storage/   — Storage trait + SQLite backend
 web/       — REST API, dashboard, health endpoints

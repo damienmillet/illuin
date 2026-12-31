@@ -128,6 +128,7 @@ async fn create_monitor(
         illuin_core::MonitorConfig::Http { .. } => illuin_core::MonitorType::Http,
         illuin_core::MonitorConfig::Tcp { .. } => illuin_core::MonitorType::Tcp,
         illuin_core::MonitorConfig::Icmp { .. } => illuin_core::MonitorType::Icmp,
+        illuin_core::MonitorConfig::Tls { .. } => illuin_core::MonitorType::Tls,
         illuin_core::MonitorConfig::Dns { .. } => illuin_core::MonitorType::Dns,
         illuin_core::MonitorConfig::Push { .. } => illuin_core::MonitorType::Push,
     };
@@ -560,5 +561,43 @@ mod tests {
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
         let response = send(&app, admin_request("GET", &monitor_uri, None)).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn tls_monitor_rest_crud_defaults_and_updates_warning_days() {
+        let (app, _) = test_app().await;
+        let response = send(
+            &app,
+            admin_request(
+                "POST",
+                "/api/monitors",
+                Some(
+                    r#"{"name":"Website certificate","type":"tls","host":"example.com","port":443,"interval_seconds":3600,"timeout_seconds":10,"retries":1}"#
+                        .to_string(),
+                ),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let mut created = read_json(response).await;
+        assert_eq!(created["monitor_type"], "tls");
+        assert_eq!(created["config"]["warning_days"], 21);
+        let id = created["id"].as_str().unwrap().to_string();
+        let monitor_uri = format!("/api/monitors/{id}");
+
+        let response = send(&app, admin_request("GET", &monitor_uri, None)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        created["config"]["warning_days"] = Value::from(14);
+        let response = send(
+            &app,
+            admin_request("PUT", &monitor_uri, Some(created.to_string())),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let updated = read_json(response).await;
+        assert_eq!(updated["config"]["warning_days"], 14);
+
+        let response = send(&app, admin_request("DELETE", &monitor_uri, None)).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
     }
 }

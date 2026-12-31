@@ -593,4 +593,96 @@ mod tests {
         assert!(result.success, "{:?}", result.error);
         assert!(storage.list_ongoing_incidents().await.unwrap().is_empty());
     }
+
+    #[tokio::test]
+    async fn degraded_results_persist_and_escalate_without_duplicate_incidents() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        storage.migrate().await.unwrap();
+        let storage: Arc<dyn Storage> = Arc::new(storage);
+        let runtime = MonitorRuntime::new(storage.clone());
+        let monitor = Monitor {
+            id: Uuid::new_v4(),
+            name: "TLS runtime".to_string(),
+            monitor_type: MonitorType::Tls,
+            config: MonitorConfig::Tls {
+                host: "localhost".to_string(),
+                port: 443,
+                warning_days: 21,
+            },
+            interval_seconds: 60,
+            timeout_seconds: 5,
+            retries: 2,
+            enabled: true,
+            group: None,
+            tags: Vec::new(),
+        };
+        runtime.create_monitor(monitor.clone()).await.unwrap();
+        let details = CheckDetails {
+            state: Some(MonitorState::Degraded),
+            ..Default::default()
+        };
+        let degraded = CheckResult {
+            monitor_id: monitor.id,
+            timestamp: jiff::Timestamp::now(),
+            success: true,
+            latency_ms: 1,
+            error: Some("Certificate expires soon".to_string()),
+            cause: Some(IncidentCause::Ssl),
+            details,
+        };
+
+        process_result(&storage, &runtime.state_machine, &monitor, &degraded)
+            .await
+            .unwrap();
+        assert!(storage.list_ongoing_incidents().await.unwrap().is_empty());
+        process_result(&storage, &runtime.state_machine, &monitor, &degraded)
+            .await
+            .unwrap();
+        let incidents = storage.list_ongoing_incidents().await.unwrap();
+        assert_eq!(incidents.len(), 1);
+        assert_eq!(incidents[0].state, MonitorState::Degraded);
+        assert_eq!(
+            storage.get_monitor_state(monitor.id).await.unwrap(),
+            Some(MonitorState::Degraded)
+        );
+        assert_eq!(
+            storage.get_checks(monitor.id, 1).await.unwrap()[0]
+                .details
+                .state,
+            Some(MonitorState::Degraded)
+        );
+        let degraded_incident_id = incidents[0].id;
+
+        let failure = CheckResult::failure(
+            monitor.id,
+            1,
+            "Certificate expired".to_string(),
+            IncidentCause::Ssl,
+            CheckDetails::default(),
+        );
+        process_result(&storage, &runtime.state_machine, &monitor, &failure)
+            .await
+            .unwrap();
+        process_result(&storage, &runtime.state_machine, &monitor, &failure)
+            .await
+            .unwrap();
+        let incidents = storage.list_ongoing_incidents().await.unwrap();
+        assert_eq!(incidents.len(), 1);
+        assert_eq!(incidents[0].state, MonitorState::Down);
+        assert_ne!(incidents[0].id, degraded_incident_id);
+
+        process_result(
+            &storage,
+            &runtime.state_machine,
+            &monitor,
+            &CheckResult::success(monitor.id, 1, CheckDetails::default()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            storage.get_monitor_state(monitor.id).await.unwrap(),
+            Some(MonitorState::Up)
+        );
+        assert!(storage.list_ongoing_incidents().await.unwrap().is_empty());
+    }
 }
