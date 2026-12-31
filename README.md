@@ -6,6 +6,9 @@ Self-hosted uptime monitor and status pages in Rust. A single static binary, zer
 
 > **Note:** Illuin is not affiliated with ILLUIN Technology.
 
+[![CI](https://github.com/damienmillet/illuin/actions/workflows/ci.yml/badge.svg)](https://github.com/damienmillet/illuin/actions/workflows/ci.yml)
+[![Release](https://github.com/damienmillet/illuin/actions/workflows/release.yml/badge.svg)](https://github.com/damienmillet/illuin/actions/workflows/release.yml)
+
 ## Features
 
 - **Single static binary** — no container, no runtime, just copy and execute
@@ -162,6 +165,16 @@ For static musl build:
 rustup target add x86_64-unknown-linux-musl
 cargo build --release --target x86_64-unknown-linux-musl
 ```
+
+## CI
+
+The CI pipeline runs on every pull request to `main` and includes:
+
+| Job | Description |
+|-----|-------------|
+| **Check** | `cargo fmt --check`, `cargo clippy` (with `-D warnings`), `cargo build --all-targets`, `cargo test --workspace` |
+| **Security Audit** | `cargo audit` for known vulnerabilities |
+| **musl Check** | Verifies the project compiles for `x86_64-unknown-linux-musl` target |
 
 ## Releases
 
