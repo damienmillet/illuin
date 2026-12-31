@@ -1,4 +1,4 @@
-use crate::notifications::NotificationRuntime;
+use crate::notifications::{NotificationRuntime, NotificationTestResult};
 use anyhow::anyhow;
 use illuin_checker::create_checker;
 use illuin_core::{
@@ -298,6 +298,13 @@ impl MonitorRuntime {
             task.abort();
         }
         self.scheduler.stop().await;
+    }
+
+    pub(crate) async fn send_notification_tests(
+        &self,
+        channel: Option<&str>,
+    ) -> Option<Vec<NotificationTestResult>> {
+        self.notifications.send_tests(channel).await
     }
 
     pub async fn active_count(&self) -> usize {

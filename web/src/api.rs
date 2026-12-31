@@ -1,6 +1,7 @@
 //! REST API endpoints.
 
 use crate::{
+    notifications::NotificationTestResult,
     runtime::{validate_maintenance_window, HeartbeatOutcome, MonitorInMaintenance},
     AppState,
 };
@@ -42,6 +43,7 @@ pub fn routes(state: AppState) -> Router {
                 .put(update_maintenance_window)
                 .delete(delete_maintenance_window),
         )
+        .route("/api/notifications/test", post(test_notifications))
         .route("/api/incidents", get(list_incidents))
         .route("/api/incidents/{id}", get(get_incident))
         .route(
@@ -68,6 +70,30 @@ fn verify_token(headers: &HeaderMap, state: &AppState) -> Result<(), StatusCode>
             }
         }
     }
+}
+
+#[derive(Deserialize)]
+struct NotificationTestQuery {
+    channel: Option<String>,
+}
+
+#[derive(Serialize)]
+struct NotificationTestResponse {
+    results: Vec<NotificationTestResult>,
+}
+
+async fn test_notifications(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<NotificationTestQuery>,
+) -> Result<Json<NotificationTestResponse>, StatusCode> {
+    verify_token(&headers, &state)?;
+    let results = state
+        .runtime
+        .send_notification_tests(query.channel.as_deref())
+        .await
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(Json(NotificationTestResponse { results }))
 }
 
 #[derive(Serialize)]
@@ -537,7 +563,15 @@ async fn global_status(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{build_router, mcp::McpConfig, runtime::MonitorRuntime};
+    use crate::{
+        build_router,
+        mcp::McpConfig,
+        notifications::{
+            notification_channel_keys,
+            test_support::{count, failing_first_manager, manager, CallLog},
+        },
+        runtime::MonitorRuntime,
+    };
     use axum::{
         body::{to_bytes, Body},
         http::{header, Request},
@@ -545,11 +579,13 @@ mod tests {
     };
     use illuin_core::{
         CheckDetails, CheckResult, Incident, IncidentCause, MonitorConfig, MonitorType,
+        NotificationConfig,
     };
-    use illuin_storage::{SqliteStorage, Storage};
+    use illuin_notify::NotificationManager;
+    use illuin_storage::{NotificationKind, SqliteStorage, Storage};
     use serde_json::Value;
     use sha2::{Digest, Sha256};
-    use std::sync::Arc;
+    use std::{sync::Arc, time::Duration};
     use tower::ServiceExt;
 
     async fn test_app() -> (Router, Arc<SqliteStorage>) {
@@ -1085,6 +1121,200 @@ mod tests {
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
         let response = send(&app, admin_request("GET", &monitor_uri, None)).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    async fn notification_test_app(
+        manager: NotificationManager,
+        channel_keys: Vec<String>,
+    ) -> (Router, Arc<SqliteStorage>) {
+        let storage = Arc::new(SqliteStorage::new_in_memory().await.unwrap());
+        storage.migrate().await.unwrap();
+        let runtime = Arc::new(MonitorRuntime::new_with_notifications(
+            storage.clone(),
+            90,
+            Duration::from_secs(300),
+            manager,
+            channel_keys,
+        ));
+        let state = AppState {
+            storage: storage.clone(),
+            admin_token: Some("admin-test-token".to_string()),
+            mcp: McpConfig::default(),
+            runtime,
+        };
+        (build_router(state), storage)
+    }
+
+    async fn seed_monitoring(storage: &Arc<SqliteStorage>) -> (Monitor, Incident) {
+        let monitor = Monitor::new(
+            "Notification test target".to_string(),
+            MonitorType::Push,
+            MonitorConfig::Push { grace_seconds: 30 },
+        );
+        storage.create_monitor(&monitor).await.unwrap();
+        storage
+            .set_monitor_state(monitor.id, MonitorState::Down)
+            .await
+            .unwrap();
+        let incident = Incident::new(
+            monitor.id,
+            IncidentCause::Timeout,
+            "Service unavailable".to_string(),
+        );
+        storage.create_incident(&incident).await.unwrap();
+        storage
+            .record_check(&CheckResult::success(
+                monitor.id,
+                42,
+                CheckDetails::default(),
+            ))
+            .await
+            .unwrap();
+        storage
+            .record_notification_attempt(
+                incident.id,
+                "webhook:hash",
+                NotificationKind::Initial,
+                jiff::Timestamp::now(),
+                true,
+            )
+            .await
+            .unwrap();
+        (monitor, incident)
+    }
+
+    async fn monitoring_snapshot(
+        storage: &Arc<SqliteStorage>,
+        monitor_id: Uuid,
+        incident_id: Uuid,
+    ) -> (usize, usize, u32, usize) {
+        let checks = storage.get_checks(monitor_id, 10).await.unwrap().len();
+        let incidents = storage.list_incidents(monitor_id).await.unwrap().len();
+        let notifications = storage
+            .get_incident(incident_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .notifications_sent;
+        let deliveries = storage
+            .list_notification_deliveries(incident_id)
+            .await
+            .unwrap()
+            .len();
+        (checks, incidents, notifications, deliveries)
+    }
+
+    #[tokio::test]
+    async fn notification_test_rest_requires_auth_and_rejects_unknown_channels() {
+        let calls = CallLog::default();
+        let configs = vec![
+            NotificationConfig::Webhook {
+                url: "https://hooks.example.com/secret".to_string(),
+            },
+            NotificationConfig::Slack {
+                webhook_url: "https://hooks.example.com/other".to_string(),
+            },
+        ];
+        let (app, storage) =
+            notification_test_app(manager(&calls, false), notification_channel_keys(&configs))
+                .await;
+        let (monitor, incident) = seed_monitoring(&storage).await;
+        let before = monitoring_snapshot(&storage, monitor.id, incident.id).await;
+
+        let response = send(
+            &app,
+            Request::post("/api/notifications/test")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let response = send(
+            &app,
+            Request::post("/api/notifications/test")
+                .header(header::AUTHORIZATION, "Bearer wrong-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let response = send(
+            &app,
+            admin_request("POST", "/api/notifications/test?channel=missing", None),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+        assert_eq!(count(&calls, "test:a").await, 0);
+        assert_eq!(count(&calls, "test:b").await, 0);
+        assert_eq!(
+            monitoring_snapshot(&storage, monitor.id, incident.id).await,
+            before
+        );
+        assert_eq!(
+            storage.get_monitor_state(monitor.id).await.unwrap(),
+            Some(MonitorState::Down)
+        );
+    }
+
+    #[tokio::test]
+    async fn notification_test_rest_reports_safe_partial_results_without_side_effects() {
+        let calls = CallLog::default();
+        let configs = vec![
+            NotificationConfig::Telegram {
+                chat_id: "-100123456789".to_string(),
+                token_env: "ILLUIN_TEST_TELEGRAM_TOKEN".to_string(),
+            },
+            NotificationConfig::Webhook {
+                url: "https://hooks.example.com/secret".to_string(),
+            },
+        ];
+        let (app, storage) = notification_test_app(
+            failing_first_manager(&calls),
+            notification_channel_keys(&configs),
+        )
+        .await;
+        let (monitor, incident) = seed_monitoring(&storage).await;
+        let before = monitoring_snapshot(&storage, monitor.id, incident.id).await;
+
+        let response = send(&app, admin_request("POST", "/api/notifications/test", None)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let raw = String::from_utf8(body.to_vec()).unwrap();
+        let json: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(json["results"].as_array().unwrap().len(), 2);
+        assert_eq!(json["results"][0]["channel"], "telegram");
+        assert_eq!(json["results"][0]["success"], false);
+        assert_eq!(json["results"][0]["error"], "Notification delivery failed");
+        assert_eq!(json["results"][1]["channel"], "webhook");
+        assert_eq!(json["results"][1]["success"], true);
+        assert!(!raw.contains("secret-token"));
+        assert!(!raw.contains("fake test delivery"));
+        assert!(!raw.contains("hooks.example.com"));
+        assert_eq!(count(&calls, "test:telegram").await, 1);
+        assert_eq!(count(&calls, "test:other").await, 1);
+
+        let response = send(
+            &app,
+            admin_request("POST", "/api/notifications/test?channel=webhook", None),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let selected = read_json(response).await;
+        assert_eq!(selected["results"].as_array().unwrap().len(), 1);
+        assert_eq!(selected["results"][0]["channel"], "webhook");
+        assert_eq!(selected["results"][0]["success"], true);
+        assert_eq!(count(&calls, "test:telegram").await, 1);
+        assert_eq!(count(&calls, "test:other").await, 2);
+
+        assert_eq!(
+            monitoring_snapshot(&storage, monitor.id, incident.id).await,
+            before
+        );
+        assert_eq!(
+            storage.get_monitor_state(monitor.id).await.unwrap(),
+            Some(MonitorState::Down)
+        );
     }
 
     #[tokio::test]
