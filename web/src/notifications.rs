@@ -216,6 +216,7 @@ pub fn notification_channel_keys(configs: &[NotificationConfig]) -> Vec<String> 
                     "smtp",
                     format!("{host}:{port}:{sender}:{}:{tls:?}", recipients.join(",")),
                 ),
+                NotificationConfig::Telegram { chat_id, .. } => ("telegram", chat_id.clone()),
             };
             let base = format!("{kind}:{:x}", Sha256::digest(target.as_bytes()));
             let occurrence = occurrences.entry(base.clone()).or_insert(0);
@@ -295,6 +296,33 @@ pub(crate) mod test_support {
         ])
     }
 
+    pub(crate) fn single_manager(
+        calls: &CallLog,
+        label: &'static str,
+        fail: bool,
+    ) -> NotificationManager {
+        NotificationManager::new(vec![Box::new(FakeNotifier {
+            label,
+            calls: calls.clone(),
+            fail,
+        })])
+    }
+
+    pub(crate) fn failing_first_manager(calls: &CallLog) -> NotificationManager {
+        NotificationManager::new(vec![
+            Box::new(FakeNotifier {
+                label: "telegram",
+                calls: calls.clone(),
+                fail: true,
+            }),
+            Box::new(FakeNotifier {
+                label: "other",
+                calls: calls.clone(),
+                fail: false,
+            }),
+        ])
+    }
+
     pub(crate) async fn count(calls: &CallLog, prefix: &str) -> usize {
         calls
             .lock()
@@ -308,7 +336,9 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::notifications::test_support::{count, manager, CallLog};
+    use crate::notifications::test_support::{
+        count, failing_first_manager, manager, single_manager, CallLog,
+    };
     use illuin_core::{IncidentCause, MonitorConfig, MonitorState, MonitorType, SmtpTlsMode};
     use illuin_notify::{SmtpNotifier, SmtpNotifierConfig};
     use illuin_storage::SqliteStorage;
@@ -320,6 +350,13 @@ mod tests {
 
     fn at(second: i64) -> jiff::Timestamp {
         jiff::Timestamp::from_second(1_767_225_600 + second).unwrap()
+    }
+
+    fn telegram_config(token_env: &str) -> NotificationConfig {
+        NotificationConfig::Telegram {
+            chat_id: "-100123456789".to_string(),
+            token_env: token_env.to_string(),
+        }
     }
 
     fn notifications(calls: &CallLog, fail_b: bool) -> NotificationRuntime {
@@ -587,6 +624,79 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn telegram_delivery_uses_persistent_deduplication_across_restarts() {
+        let (_concrete, storage, monitor, incident) = setup().await;
+        let calls = CallLog::default();
+        let config = telegram_config("FIRST_TELEGRAM_TOKEN_ENV");
+        let runtime = NotificationRuntime::new(
+            single_manager(&calls, "telegram", false),
+            notification_channel_keys(std::slice::from_ref(&config)),
+            Duration::from_secs(60),
+            Duration::from_secs(3600),
+        );
+
+        runtime
+            .reconcile_incident(&storage, &monitor, &incident, at(0))
+            .await;
+        runtime
+            .reconcile_incident(&storage, &monitor, &incident, at(0))
+            .await;
+        assert_eq!(count(&calls, "incident:telegram").await, 1);
+
+        let rotated = telegram_config("ROTATED_TELEGRAM_TOKEN_ENV");
+        let restarted = NotificationRuntime::new(
+            single_manager(&calls, "telegram", false),
+            notification_channel_keys(std::slice::from_ref(&rotated)),
+            Duration::from_secs(60),
+            Duration::from_secs(3600),
+        );
+        restarted.reconcile_all(&storage, at(30)).await.unwrap();
+        assert_eq!(count(&calls, "incident:telegram").await, 1);
+        restarted.reconcile_all(&storage, at(60)).await.unwrap();
+        restarted.reconcile_all(&storage, at(60)).await.unwrap();
+
+        assert_eq!(count(&calls, "incident:telegram").await, 2);
+        assert_eq!(
+            storage
+                .get_incident(incident.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .notifications_sent,
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn telegram_failures_do_not_stop_other_channels() {
+        let (_concrete, storage, monitor, incident) = setup().await;
+        let calls = CallLog::default();
+        let runtime = NotificationRuntime::new(
+            failing_first_manager(&calls),
+            vec!["telegram".to_string(), "other".to_string()],
+            Duration::from_secs(60),
+            Duration::from_secs(3600),
+        );
+
+        runtime
+            .reconcile_incident(&storage, &monitor, &incident, at(0))
+            .await;
+
+        assert_eq!(count(&calls, "incident:telegram").await, 1);
+        assert_eq!(count(&calls, "incident:other").await, 1);
+        assert_eq!(
+            storage
+                .get_incident(incident.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .notifications_sent,
+            1
+        );
+        assert_eq!(storage.list_ongoing_incidents().await.unwrap().len(), 1);
+    }
+
     #[test]
     fn channel_keys_are_stable_hashed_and_disambiguated() {
         let webhook = NotificationConfig::Webhook {
@@ -629,5 +739,24 @@ mod tests {
         assert_eq!(smtp_key, notification_channel_keys(&[rotated]));
         assert!(!smtp_key[0].contains("smtp.example.com"));
         assert!(!smtp_key[0].contains("USERNAME_ENV"));
+
+        let telegram = telegram_config("FIRST_TELEGRAM_TOKEN_ENV");
+        let telegram_key = notification_channel_keys(std::slice::from_ref(&telegram));
+        let rotated = telegram_config("ROTATED_TELEGRAM_TOKEN_ENV");
+        assert_eq!(
+            telegram_key,
+            notification_channel_keys(std::slice::from_ref(&rotated))
+        );
+        assert!(!telegram_key[0].contains("-100123456789"));
+        assert!(!telegram_key[0].contains("TOKEN_ENV"));
+
+        let other_chat = NotificationConfig::Telegram {
+            chat_id: "@illuin_alerts".to_string(),
+            token_env: "FIRST_TELEGRAM_TOKEN_ENV".to_string(),
+        };
+        assert_ne!(
+            telegram_key,
+            notification_channel_keys(std::slice::from_ref(&other_chat))
+        );
     }
 }

@@ -24,7 +24,7 @@ Self-hosted uptime monitor and status pages in Rust. A single static binary, zer
 - **REST API** — everything controllable via API
 - **MCP server** — scoped monitoring tools for AI agents over Streamable HTTP
 - **Dashboard** — server-rendered UI with HTMX, dark mode
-- **Notifications** — webhook, Discord, Slack, ntfy, SMTP email
+- **Notifications** — webhook, Discord, Slack, ntfy, SMTP email, Telegram
 - **Anti-false-positives** — retry thresholds, deduplicated alerts
 - **Scheduled maintenance** — one-time, daily, and weekly windows with IANA timezones
 
@@ -196,6 +196,7 @@ timezone = "Europe/Paris"
 | `ILLUIN_MCP_ALLOWED_ORIGINS` | Comma-separated Origin values accepted by MCP | none |
 | `ILLUIN_SMTP_USERNAME` | Username for SMTP channels using the default credential environment mapping | unset |
 | `ILLUIN_SMTP_PASSWORD` | Password for SMTP channels using the default credential environment mapping | unset |
+| `ILLUIN_TELEGRAM_BOT_TOKEN` | Bot token for Telegram channels using the default credential environment mapping | unset |
 | `RUST_LOG` | Log level | `info` |
 
 ## Maintenance Windows
@@ -385,6 +386,27 @@ Both credential variables must be present with valid Unicode values when either 
 TLS certificate and hostname verification use the embedded Mozilla roots. Custom CA certificates are not currently exposed, so a self-signed or privately signed relay certificate fails validation. Initial, reminder, recovery, and test emails have distinct subjects and plain-text bodies. Delivery timeouts are 10 seconds.
 
 For troubleshooting, errors report only a safe category such as authentication failure, TLS negotiation failure, connection timeout, or an SMTP response code, together with the validated host and TLS mode. Check that both credential variables are set, the port matches the TLS mode, the provider allows PLAIN or LOGIN authentication, and its certificate chains to a public Mozilla root. Transport errors are isolated from monitoring and retried using the persistent schedule described below.
+
+### Telegram
+
+Create a bot with Telegram's `@BotFather`, then set its token in the environment rather than in TOML. Add the bot to the destination group or channel and ensure it can post messages. Numeric user, group, and channel IDs are accepted, including negative group/channel IDs; public channels can instead use their `@channel_username`.
+
+```toml
+[[notifications]]
+type = "telegram"
+chat_id = "-1001234567890"
+token_env = "ILLUIN_TELEGRAM_BOT_TOKEN"
+```
+
+```bash
+export ILLUIN_TELEGRAM_BOT_TOKEN="123456:replace-with-the-botfather-token"
+```
+
+`token_env` defaults to `ILLUIN_TELEGRAM_BOT_TOKEN` and can be changed per channel. To find a numeric chat ID, send a message to the bot or add it to the group, then inspect the chat identifier returned by Telegram's `getUpdates` method using a secrets-safe HTTPS client. Do not paste the token into TOML, shell history, logs, or API requests to Illuin. Missing or empty tokens and invalid chat IDs prevent startup with an error naming the configuration field or environment variable.
+
+Illuin sends plain-text `sendMessage` requests for initial incidents, reminders, recoveries, and test notifications. Telegram requires the bot token in its HTTPS API path; Illuin never logs request URLs, raw transport errors, or raw Telegram responses. Errors and logs contain only sanitized categories, and token rotation does not change the channel's deduplication identity. Requests time out after 10 seconds.
+
+For troubleshooting, HTTP 401 indicates an invalid token, HTTP 403 usually means the bot is blocked or cannot post to the chat, and HTTP 429 indicates a rate limit. Rate-limit logs include Telegram's `retry_after` value when provided. Failures are isolated from monitoring and other channels and retried using the persistent schedule below; Illuin does not currently create a separate per-chat timer for `retry_after`. Only Telegram's hosted `api.telegram.org` endpoint is supported, not custom Bot API servers. Command bots, two-way acknowledgement, subscribers, and digests are not included.
 
 Each successful initial incident delivery is persisted per incident and channel. While the incident remains unresolved and unacknowledged, reminders are attempted at the configured interval, measured from the previous attempt. Acknowledgement stops subsequent initial deliveries and reminders without resolving the incident. Resolution sends one successful recovery delivery per channel and no further reminders, including when the incident was acknowledged.
 

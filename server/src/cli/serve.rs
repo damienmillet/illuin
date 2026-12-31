@@ -3,7 +3,7 @@ use clap::Args;
 use illuin_core::{Config, MaintenanceWindow, MonitorEntry, NotificationConfig, ReminderConfig};
 use illuin_notify::{
     DiscordNotifier, NotificationManager, Notifier, NtfyNotifier, SlackNotifier, SmtpNotifier,
-    SmtpNotifierConfig, WebhookNotifier,
+    SmtpNotifierConfig, TelegramNotifier, TelegramNotifierConfig, WebhookNotifier,
 };
 use illuin_storage::{SqliteStorage, Storage};
 use illuin_web::{
@@ -272,6 +272,15 @@ fn build_notifier(config: &NotificationConfig) -> anyhow::Result<Box<dyn Notifie
                 credentials,
             )?)
         }
+        NotificationConfig::Telegram { chat_id, token_env } => {
+            let bot_token = telegram_bot_token(token_env)?;
+            Box::new(TelegramNotifier::new(
+                TelegramNotifierConfig {
+                    chat_id: chat_id.clone(),
+                },
+                bot_token,
+            )?)
+        }
     };
     Ok(notifier)
 }
@@ -291,6 +300,21 @@ fn smtp_credentials(
         ) => Ok(None),
         _ => Err(anyhow!(
             "SMTP credentials require both {username_env} and {password_env} to be set with valid Unicode values"
+        )),
+    }
+}
+
+fn telegram_bot_token(token_env: &str) -> anyhow::Result<String> {
+    match std::env::var(token_env) {
+        Ok(token) if !token.is_empty() && !token.chars().any(char::is_whitespace) => Ok(token),
+        Ok(_) => Err(anyhow!(
+            "Telegram bot token environment variable {token_env} must contain a non-empty token without whitespace"
+        )),
+        Err(std::env::VarError::NotPresent) => Err(anyhow!(
+            "Telegram bot token environment variable {token_env} must be set"
+        )),
+        Err(std::env::VarError::NotUnicode(_)) => Err(anyhow!(
+            "Telegram bot token environment variable {token_env} must contain valid Unicode"
         )),
     }
 }
@@ -536,5 +560,42 @@ mod tests {
 
         std::env::remove_var(&username_env);
         std::env::remove_var(&password_env);
+    }
+
+    #[test]
+    fn test_telegram_environment_token_is_required_and_redacted() {
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let token_env = format!("ILLUIN_TEST_TELEGRAM_TOKEN_{suffix}");
+        let token = "telegram-startup-token-secret";
+        let config = NotificationConfig::Telegram {
+            chat_id: "-100123456789".to_string(),
+            token_env: token_env.clone(),
+        };
+        std::env::remove_var(&token_env);
+
+        let error = build_notifier(&config).err().unwrap();
+        assert!(error.to_string().contains(&token_env));
+        assert!(error.to_string().contains("must be set"));
+
+        std::env::set_var(&token_env, token);
+        assert!(build_notifier(&config).is_ok());
+        let serialized = serde_json::to_string(&config).unwrap();
+        let debug = format!("{config:?}");
+        assert!(!serialized.contains(token));
+        assert!(!debug.contains(token));
+
+        let invalid = NotificationConfig::Telegram {
+            chat_id: "invalid".to_string(),
+            token_env: token_env.clone(),
+        };
+        let error = build_notifier(&invalid).err().unwrap();
+        assert!(error.to_string().contains("chat ID"));
+        assert!(!error.to_string().contains(token));
+
+        std::env::set_var(&token_env, "");
+        let error = build_notifier(&config).err().unwrap();
+        assert!(error.to_string().contains(&token_env));
+        assert!(error.to_string().contains("non-empty"));
+        std::env::remove_var(&token_env);
     }
 }
