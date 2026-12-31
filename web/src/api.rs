@@ -151,7 +151,7 @@ async fn create_monitor(
 
     let push_token = state
         .runtime
-        .create_monitor(monitor.clone())
+        .create_monitor_with_token(monitor.clone())
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 

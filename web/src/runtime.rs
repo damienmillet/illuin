@@ -88,7 +88,14 @@ impl MonitorRuntime {
         self.scheduler.active_count().await
     }
 
-    pub async fn create_monitor(&self, monitor: Monitor) -> anyhow::Result<Option<String>> {
+    pub async fn create_monitor(&self, monitor: Monitor) -> anyhow::Result<()> {
+        self.create_monitor_with_token(monitor).await.map(|_| ())
+    }
+
+    pub async fn create_monitor_with_token(
+        &self,
+        monitor: Monitor,
+    ) -> anyhow::Result<Option<String>> {
         validate_monitor(&monitor)?;
         self.storage.create_monitor(&monitor).await?;
         let push_token = if matches!(&monitor.config, MonitorConfig::Push { .. }) {
@@ -222,16 +229,7 @@ impl MonitorRuntime {
         if matches!(&monitor.config, MonitorConfig::Push { .. }) {
             return self.execute_push_check(monitor).await;
         }
-        let Some(checker) = create_checker(monitor) else {
-            return CheckResult::failure(
-                monitor.id,
-                0,
-                "No checker available for monitor type".to_string(),
-                IncidentCause::Unknown,
-                CheckDetails::default(),
-            );
-        };
-        match checker.check(monitor).await {
+        match create_checker(monitor).check(monitor).await {
             Ok(result) => result,
             Err(error) => CheckResult::failure(
                 monitor.id,
@@ -379,7 +377,7 @@ mod tests {
         let monitor = monitor();
         let id = monitor.id;
 
-        let _ = runtime.create_monitor(monitor.clone()).await.unwrap();
+        runtime.create_monitor(monitor.clone()).await.unwrap();
         assert_eq!(runtime.active_count().await, 1);
 
         let mut updated = monitor;
@@ -433,7 +431,7 @@ mod tests {
         };
         *url = format!("http://{address}/health");
         let id = monitor.id;
-        let _ = runtime.create_monitor(monitor).await.unwrap();
+        runtime.create_monitor(monitor).await.unwrap();
 
         let mut checks = Vec::new();
         for _ in 0..100 {
@@ -474,7 +472,7 @@ mod tests {
         let runtime = MonitorRuntime::new(storage.clone());
 
         let token = runtime
-            .create_monitor(push_monitor())
+            .create_monitor_with_token(push_monitor())
             .await
             .unwrap()
             .unwrap();

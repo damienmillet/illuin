@@ -546,7 +546,7 @@ impl IlluinMcp {
         let push_token = self
             .state
             .runtime
-            .create_monitor(monitor.clone())
+            .create_monitor_with_token(monitor.clone())
             .await
             .map_err(|_| "Internal runtime error".to_string())?;
         let mut value = serde_json::to_value(&monitor)
@@ -1348,7 +1348,7 @@ mod tests {
         };
         *monitor_url = url;
         let id = monitor.id;
-        let _ = state.runtime.create_monitor(monitor).await.unwrap();
+        state.runtime.create_monitor(monitor).await.unwrap();
 
         let response = post(
             state.clone(),
@@ -1382,7 +1382,7 @@ mod tests {
         };
         *monitor_url = url;
         let id = monitor.id;
-        let _ = state.runtime.create_monitor(monitor).await.unwrap();
+        state.runtime.create_monitor(monitor).await.unwrap();
 
         let request = Request::builder()
             .method(Method::POST)
