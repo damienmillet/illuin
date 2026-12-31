@@ -22,6 +22,7 @@ uuid.workspace = true
 jiff.workspace = true
 rmcp = { version = "3.17.1", default-features = false, features = ["macros", "transport-streamable-http-server"] }
 schemars = "1"
+sha2 = "0.10"
 subtle = "2"
 url = "2"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }

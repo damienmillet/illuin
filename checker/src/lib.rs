@@ -14,11 +14,27 @@ pub trait Checker: Send + Sync {
     async fn check(&self, monitor: &Monitor) -> anyhow::Result<CheckResult>;
 }
 
+struct UnavailableChecker;
+
+#[async_trait]
+impl Checker for UnavailableChecker {
+    async fn check(&self, monitor: &Monitor) -> anyhow::Result<CheckResult> {
+        Ok(CheckResult::failure(
+            monitor.id,
+            0,
+            "Push checks require MonitorRuntime heartbeat state".to_string(),
+            illuin_core::IncidentCause::Unknown,
+            illuin_core::CheckDetails::default(),
+        ))
+    }
+}
+
 /// Create a checker for the given monitor type.
 pub fn create_checker(monitor: &Monitor) -> Box<dyn Checker> {
     match &monitor.config {
         illuin_core::MonitorConfig::Http { .. } => Box::new(http::HttpChecker::new()),
         illuin_core::MonitorConfig::Tcp { .. } => Box::new(tcp::TcpChecker::new()),
         illuin_core::MonitorConfig::Icmp { .. } => Box::new(icmp::IcmpChecker::new()),
+        illuin_core::MonitorConfig::Push { .. } => Box::new(UnavailableChecker),
     }
 }

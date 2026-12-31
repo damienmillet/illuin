@@ -64,5 +64,14 @@ CREATE TABLE IF NOT EXISTS status_page_monitors (
 );
 "#;
 
+pub const MIGRATION_2: &str = r#"
+CREATE TABLE IF NOT EXISTS push_tokens (
+    monitor_id TEXT PRIMARY KEY REFERENCES monitors(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    last_heartbeat_at TEXT
+);
+"#;
+
 /// All migrations in order.
-pub const MIGRATIONS: &[&str] = &[MIGRATION_1];
+pub const MIGRATIONS: &[&str] = &[MIGRATION_1, MIGRATION_2];

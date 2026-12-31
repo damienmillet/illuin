@@ -8,4 +8,4 @@ pub mod sqlite;
 pub mod trait_def;
 
 pub use sqlite::SqliteStorage;
-pub use trait_def::Storage;
+pub use trait_def::{PushTokenRecord, Storage};

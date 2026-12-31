@@ -17,6 +17,7 @@ Self-hosted uptime monitor and status pages in Rust. A single static binary, zer
 - **HTTP/HTTPS monitoring** — status code, keyword detection, JSON path assertions
 - **TCP monitoring** — port checks with banner reading
 - **ICMP ping** — multi-packet with loss tolerance
+- **Push/heartbeat monitoring** — inbound cron pings with missed-heartbeat incidents
 - **SQLite embedded** — WAL mode, zero configuration
 - **REST API** — everything controllable via API
 - **MCP server** — scoped monitoring tools for AI agents over Streamable HTTP
@@ -129,6 +130,14 @@ type = "icmp"
 host = "192.168.1.1"
 packet_count = 3
 loss_tolerance_percent = 30
+
+[[monitors]]
+name = "Nightly Backup"
+type = "push"
+interval_seconds = 86400
+timeout_seconds = 0
+grace_seconds = 3600
+retries = 1
 ```
 
 ### Environment Variables
@@ -148,9 +157,38 @@ loss_tolerance_percent = 30
 | `ILLUIN_MCP_ALLOWED_ORIGINS` | Comma-separated Origin values accepted by MCP | none |
 | `RUST_LOG` | Log level | `info` |
 
+## Push / Heartbeat Monitors
+
+Push monitors represent cron jobs and external workers that report in after each successful run. Set `interval_seconds` to the expected period and `grace_seconds` to the additional time allowed before a missing heartbeat becomes a failed check. The existing `retries` threshold applies before an incident is created. `timeout_seconds` is not used by push checks and may be `0`.
+
+Create a push monitor through the REST API to receive its raw `push_token` once:
+
+```bash
+curl -X POST http://localhost:8080/api/monitors \
+  -H "Authorization: Bearer <admin-token>" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Nightly Backup","type":"push","interval_seconds":86400,"timeout_seconds":0,"grace_seconds":3600,"retries":1}'
+```
+
+The raw token is returned only by monitor creation and rotation. Illuin stores only its SHA-256 hash; monitor list/get responses contain neither the raw token nor the hash. For a push monitor declared in TOML, call the rotation endpoint once to obtain a usable token:
+
+```bash
+curl -X POST http://localhost:8080/api/monitors/<monitor-id>/push-token \
+  -H "Authorization: Bearer <admin-token>"
+```
+
+Rotation immediately invalidates the previous token without resetting the monitor's heartbeat schedule. Report each successful run with the dedicated push token, not the admin or MCP tokens:
+
+```bash
+curl -X POST http://localhost:8080/api/push/<monitor-id> \
+  -H "Authorization: Bearer <push-token>"
+```
+
+A valid heartbeat returns `204 No Content` and records a successful check. Missing, invalid, or unknown credentials return `401`; heartbeats for disabled or paused monitors return `409`. Once the interval plus grace period elapses without a valid heartbeat, the normal retry and incident lifecycle applies. A later valid heartbeat resolves the incident.
+
 ## API
 
-All API endpoints require `Authorization: Bearer <token>` header when `ILLUIN_ADMIN_TOKEN` is set.
+All API endpoints require `Authorization: Bearer <token>` header when `ILLUIN_ADMIN_TOKEN` is set, except the dedicated push heartbeat endpoint, which requires its own push token.
 
 Unknown routes return `404 Not Found`: a JSON body `{"error": "not found", "path": "..."}` for `/api/*` paths, an HTML page for all other paths.
 
@@ -166,6 +204,8 @@ Unknown routes return `404 Not Found`: a JSON body `{"error": "not found", "path
 | `POST` | `/api/monitors/{id}/pause` | Pause a monitor |
 | `POST` | `/api/monitors/{id}/resume` | Resume a monitor |
 | `POST` | `/api/monitors/{id}/check` | Run a manual check and return its result |
+| `POST` | `/api/monitors/{id}/push-token` | Rotate a push monitor token and return the new raw token once |
+| `POST` | `/api/push/{id}` | Record a heartbeat using the dedicated push bearer token |
 
 ### Status
 

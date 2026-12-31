@@ -7,6 +7,13 @@ use async_trait::async_trait;
 use illuin_core::{CheckResult, Incident, Monitor, MonitorState, UptimeSummary};
 use uuid::Uuid;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushTokenRecord {
+    pub token_hash: String,
+    pub created_at: jiff::Timestamp,
+    pub last_heartbeat_at: Option<jiff::Timestamp>,
+}
+
 /// Storage backend trait.
 ///
 /// All operations are async. Implementations must be thread-safe.
@@ -36,6 +43,23 @@ pub trait Storage: Send + Sync {
 
     /// Update the state of a monitor.
     async fn set_monitor_state(&self, id: Uuid, state: MonitorState) -> anyhow::Result<()>;
+
+    async fn set_push_token(
+        &self,
+        monitor_id: Uuid,
+        token_hash: &str,
+        created_at: jiff::Timestamp,
+    ) -> anyhow::Result<()>;
+
+    async fn get_push_token(&self, monitor_id: Uuid) -> anyhow::Result<Option<PushTokenRecord>>;
+
+    async fn delete_push_token(&self, monitor_id: Uuid) -> anyhow::Result<()>;
+
+    async fn record_push_heartbeat(
+        &self,
+        monitor_id: Uuid,
+        timestamp: jiff::Timestamp,
+    ) -> anyhow::Result<()>;
 
     // --- Check results ---
 

@@ -1,12 +1,22 @@
 use anyhow::anyhow;
 use illuin_checker::create_checker;
 use illuin_core::{
-    CheckDetails, CheckResult, IncidentCause, Monitor, MonitorState, Scheduler, StateMachine,
+    CheckDetails, CheckResult, IncidentCause, Monitor, MonitorConfig, MonitorState, Scheduler,
+    StateMachine,
 };
 use illuin_storage::Storage;
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
+use subtle::ConstantTimeEq;
 use tokio::sync::{mpsc, Mutex};
 use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeartbeatOutcome {
+    Recorded,
+    Unauthorized,
+    Disabled,
+}
 
 #[derive(Clone)]
 pub struct MonitorRuntime {
@@ -56,6 +66,11 @@ impl MonitorRuntime {
             if !monitor.enabled {
                 continue;
             }
+            if matches!(&monitor.config, MonitorConfig::Push { .. })
+                && self.storage.get_push_token(monitor.id).await?.is_none()
+            {
+                let _ = self.replace_push_token(monitor.id).await?;
+            }
             let state = self.storage.get_monitor_state(monitor.id).await?;
             if matches!(state, Some(MonitorState::Maintenance) | None) {
                 continue;
@@ -74,17 +89,36 @@ impl MonitorRuntime {
     }
 
     pub async fn create_monitor(&self, monitor: Monitor) -> anyhow::Result<()> {
+        self.create_monitor_with_token(monitor).await.map(|_| ())
+    }
+
+    pub async fn create_monitor_with_token(
+        &self,
+        monitor: Monitor,
+    ) -> anyhow::Result<Option<String>> {
         validate_monitor(&monitor)?;
         self.storage.create_monitor(&monitor).await?;
+        let push_token = if matches!(&monitor.config, MonitorConfig::Push { .. }) {
+            Some(self.replace_push_token(monitor.id).await?)
+        } else {
+            None
+        };
         if monitor.enabled {
             self.add_monitor(monitor).await;
         }
-        Ok(())
+        Ok(push_token)
     }
 
     pub async fn update_monitor(&self, monitor: Monitor) -> anyhow::Result<()> {
         validate_monitor(&monitor)?;
         self.storage.update_monitor(&monitor).await?;
+        if matches!(&monitor.config, MonitorConfig::Push { .. }) {
+            if self.storage.get_push_token(monitor.id).await?.is_none() {
+                let _ = self.replace_push_token(monitor.id).await?;
+            }
+        } else {
+            self.storage.delete_push_token(monitor.id).await?;
+        }
         self.scheduler.remove_monitor(monitor.id).await;
         let state = self.storage.get_monitor_state(monitor.id).await?;
         if monitor.enabled && !matches!(state, Some(MonitorState::Maintenance) | None) {
@@ -97,6 +131,58 @@ impl MonitorRuntime {
         self.storage.delete_monitor(id).await?;
         self.scheduler.remove_monitor(id).await;
         Ok(())
+    }
+
+    pub async fn rotate_push_token(&self, id: Uuid) -> anyhow::Result<Option<String>> {
+        let Some(monitor) = self.storage.get_monitor(id).await? else {
+            return Ok(None);
+        };
+        if !matches!(&monitor.config, MonitorConfig::Push { .. }) {
+            return Ok(None);
+        }
+        Ok(Some(self.replace_push_token(id).await?))
+    }
+
+    pub async fn record_heartbeat(
+        &self,
+        id: Uuid,
+        token: &str,
+    ) -> anyhow::Result<HeartbeatOutcome> {
+        let Some(monitor) = self.storage.get_monitor(id).await? else {
+            return Ok(HeartbeatOutcome::Unauthorized);
+        };
+        if !matches!(&monitor.config, MonitorConfig::Push { .. }) {
+            return Ok(HeartbeatOutcome::Unauthorized);
+        }
+        let Some(record) = self.storage.get_push_token(id).await? else {
+            return Ok(HeartbeatOutcome::Unauthorized);
+        };
+        let actual_hash = hash_push_token(token);
+        if !bool::from(record.token_hash.as_bytes().ct_eq(actual_hash.as_bytes())) {
+            return Ok(HeartbeatOutcome::Unauthorized);
+        }
+        if !monitor.enabled
+            || matches!(
+                self.storage.get_monitor_state(id).await?,
+                Some(MonitorState::Maintenance)
+            )
+        {
+            return Ok(HeartbeatOutcome::Disabled);
+        }
+
+        let now = jiff::Timestamp::now();
+        self.storage.record_push_heartbeat(id, now).await?;
+        let result = CheckResult {
+            monitor_id: id,
+            timestamp: now,
+            success: true,
+            latency_ms: 0,
+            error: None,
+            cause: None,
+            details: CheckDetails::default(),
+        };
+        process_result(&self.storage, &self.state_machine, &monitor, &result).await?;
+        Ok(HeartbeatOutcome::Recorded)
     }
 
     pub async fn set_monitor_state(&self, id: Uuid, state: MonitorState) -> anyhow::Result<()> {
@@ -131,7 +217,18 @@ impl MonitorRuntime {
             .await;
     }
 
+    async fn replace_push_token(&self, id: Uuid) -> anyhow::Result<String> {
+        let token = generate_push_token();
+        self.storage
+            .set_push_token(id, &hash_push_token(&token), jiff::Timestamp::now())
+            .await?;
+        Ok(token)
+    }
+
     async fn execute_check(&self, monitor: &Monitor) -> CheckResult {
+        if matches!(&monitor.config, MonitorConfig::Push { .. }) {
+            return self.execute_push_check(monitor).await;
+        }
         match create_checker(monitor).check(monitor).await {
             Ok(result) => result,
             Err(error) => CheckResult::failure(
@@ -143,6 +240,70 @@ impl MonitorRuntime {
             ),
         }
     }
+
+    async fn execute_push_check(&self, monitor: &Monitor) -> CheckResult {
+        let grace_seconds = match &monitor.config {
+            MonitorConfig::Push { grace_seconds } => *grace_seconds,
+            _ => 0,
+        };
+        let record = match self.storage.get_push_token(monitor.id).await {
+            Ok(Some(record)) => record,
+            Ok(None) => {
+                return CheckResult::failure(
+                    monitor.id,
+                    0,
+                    "Push token is not configured".to_string(),
+                    IncidentCause::Unknown,
+                    CheckDetails::default(),
+                );
+            }
+            Err(error) => {
+                return CheckResult::failure(
+                    monitor.id,
+                    0,
+                    error.to_string(),
+                    IncidentCause::Unknown,
+                    CheckDetails::default(),
+                );
+            }
+        };
+        let reference = record.last_heartbeat_at.unwrap_or(record.created_at);
+        let now = jiff::Timestamp::now();
+        let elapsed_seconds = now.as_second().saturating_sub(reference.as_second()).max(0) as u64;
+        let allowed_seconds = monitor.interval_seconds.saturating_add(grace_seconds);
+
+        if elapsed_seconds <= allowed_seconds {
+            CheckResult {
+                monitor_id: monitor.id,
+                timestamp: now,
+                success: true,
+                latency_ms: 0,
+                error: None,
+                cause: None,
+                details: CheckDetails::default(),
+            }
+        } else {
+            CheckResult {
+                monitor_id: monitor.id,
+                timestamp: now,
+                success: false,
+                latency_ms: elapsed_seconds.saturating_mul(1000),
+                error: Some(format!(
+                    "No heartbeat received within {allowed_seconds} seconds"
+                )),
+                cause: Some(IncidentCause::Timeout),
+                details: CheckDetails::default(),
+            }
+        }
+    }
+}
+
+fn generate_push_token() -> String {
+    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
+}
+
+fn hash_push_token(token: &str) -> String {
+    format!("{:x}", Sha256::digest(token.as_bytes()))
 }
 
 fn validate_monitor(monitor: &Monitor) -> anyhow::Result<()> {
@@ -286,5 +447,104 @@ mod tests {
         runtime.stop().await;
         shutdown_tx.send(()).unwrap();
         server.await.unwrap();
+    }
+
+    fn push_monitor() -> Monitor {
+        Monitor {
+            id: Uuid::new_v4(),
+            name: "Nightly job".to_string(),
+            monitor_type: illuin_core::MonitorType::Push,
+            config: MonitorConfig::Push { grace_seconds: 30 },
+            interval_seconds: 60,
+            timeout_seconds: 0,
+            retries: 1,
+            enabled: true,
+            group: None,
+            tags: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn push_token_creation_and_rotation_return_only_raw_tokens() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        storage.migrate().await.unwrap();
+        let storage: Arc<dyn Storage> = Arc::new(storage);
+        let runtime = MonitorRuntime::new(storage.clone());
+
+        let token = runtime
+            .create_monitor_with_token(push_monitor())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(token.len(), 64);
+        let monitor = storage.list_monitors().await.unwrap().remove(0);
+        let record = storage.get_push_token(monitor.id).await.unwrap().unwrap();
+        assert_eq!(record.token_hash, hash_push_token(&token));
+        assert_ne!(record.token_hash, token);
+
+        let rotated = runtime
+            .rotate_push_token(monitor.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(rotated, token);
+        let record = storage.get_push_token(monitor.id).await.unwrap().unwrap();
+        assert_eq!(record.token_hash, hash_push_token(&rotated));
+    }
+
+    #[tokio::test]
+    async fn missed_heartbeat_creates_incident_and_valid_heartbeat_recovers() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        storage.migrate().await.unwrap();
+        let storage: Arc<dyn Storage> = Arc::new(storage);
+        let monitor = push_monitor();
+        let token = "test-heartbeat-token";
+        storage.create_monitor(&monitor).await.unwrap();
+        storage
+            .set_push_token(
+                monitor.id,
+                &hash_push_token(token),
+                "2000-01-01T00:00:00Z".parse::<jiff::Timestamp>().unwrap(),
+            )
+            .await
+            .unwrap();
+        let runtime = MonitorRuntime::new(storage.clone());
+
+        let result = runtime.execute_push_check(&monitor).await;
+        assert!(!result.success);
+        assert_eq!(result.cause, Some(IncidentCause::Timeout));
+        process_result(&storage, &runtime.state_machine, &monitor, &result)
+            .await
+            .unwrap();
+        assert_eq!(
+            storage.get_monitor_state(monitor.id).await.unwrap(),
+            Some(MonitorState::Down)
+        );
+        assert_eq!(storage.list_ongoing_incidents().await.unwrap().len(), 1);
+
+        assert_eq!(
+            runtime
+                .record_heartbeat(monitor.id, "wrong-token")
+                .await
+                .unwrap(),
+            HeartbeatOutcome::Unauthorized
+        );
+        assert_eq!(storage.list_ongoing_incidents().await.unwrap().len(), 1);
+
+        assert_eq!(
+            runtime.record_heartbeat(monitor.id, token).await.unwrap(),
+            HeartbeatOutcome::Recorded
+        );
+        assert_eq!(
+            storage.get_monitor_state(monitor.id).await.unwrap(),
+            Some(MonitorState::Up)
+        );
+        assert!(storage.list_ongoing_incidents().await.unwrap().is_empty());
+        assert!(storage
+            .get_checks(monitor.id, 10)
+            .await
+            .unwrap()
+            .iter()
+            .any(|check| check.success));
     }
 }

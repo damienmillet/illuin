@@ -161,12 +161,14 @@ impl Monitor {
             errors.push("Interval cannot exceed 24 hours (86400 seconds)".to_string());
         }
 
-        if self.timeout_seconds == 0 {
-            errors.push("Timeout must be at least 1 second".to_string());
-        }
+        if !matches!(&self.config, MonitorConfig::Push { .. }) {
+            if self.timeout_seconds == 0 {
+                errors.push("Timeout must be at least 1 second".to_string());
+            }
 
-        if self.timeout_seconds > self.interval_seconds {
-            errors.push("Timeout cannot exceed interval".to_string());
+            if self.timeout_seconds > self.interval_seconds {
+                errors.push("Timeout cannot exceed interval".to_string());
+            }
         }
 
         if self.retries == 0 {
@@ -204,6 +206,13 @@ impl Monitor {
                 }
                 if *loss_tolerance_percent > 100 {
                     errors.push("ICMP loss tolerance cannot exceed 100%".to_string());
+                }
+            }
+            MonitorConfig::Push { grace_seconds } => {
+                if *grace_seconds > 86400 {
+                    errors.push(
+                        "Push grace period cannot exceed 24 hours (86400 seconds)".to_string(),
+                    );
                 }
             }
         }
@@ -250,6 +259,10 @@ pub enum MonitorConfig {
         #[serde(default = "default_loss_tolerance")]
         loss_tolerance_percent: u8,
     },
+    Push {
+        #[serde(default = "default_push_grace")]
+        grace_seconds: u64,
+    },
 }
 
 fn default_http_status() -> Option<u16> {
@@ -266,6 +279,9 @@ fn default_packet_count() -> u32 {
 }
 fn default_loss_tolerance() -> u8 {
     0
+}
+fn default_push_grace() -> u64 {
+    30
 }
 
 /// Result of a single check execution.
@@ -612,5 +628,34 @@ mod tests {
             MonitorConfig::Http { url, .. } => assert_eq!(url, "https://example.com"),
             _ => panic!("Expected Http config"),
         }
+    }
+
+    #[test]
+    fn test_monitor_config_push_serde_defaults() {
+        let config: MonitorConfig = serde_json::from_str(r#"{"type":"push"}"#).unwrap();
+        match config {
+            MonitorConfig::Push { grace_seconds } => assert_eq!(grace_seconds, 30),
+            _ => panic!("Expected Push config"),
+        }
+    }
+
+    #[test]
+    fn test_push_validation_checks_grace_without_requiring_timeout() {
+        let mut monitor = Monitor::new(
+            "Push".to_string(),
+            MonitorType::Push,
+            MonitorConfig::Push { grace_seconds: 30 },
+        );
+        monitor.timeout_seconds = 0;
+        assert!(monitor.validate().is_ok());
+
+        monitor.config = MonitorConfig::Push {
+            grace_seconds: 86401,
+        };
+        assert!(monitor
+            .validate()
+            .unwrap_err()
+            .iter()
+            .any(|error| error.contains("grace period")));
     }
 }

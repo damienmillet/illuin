@@ -4,7 +4,7 @@
 //! sequentially on a single connection task to avoid concurrent write issues.
 
 use crate::migrations::MIGRATIONS;
-use crate::trait_def::Storage;
+use crate::trait_def::{PushTokenRecord, Storage};
 use async_trait::async_trait;
 use illuin_core::{
     CheckDetails, CheckResult, Incident, IncidentCause, Monitor, MonitorConfig, MonitorState,
@@ -196,6 +196,83 @@ impl Storage for SqliteStorage {
                 conn.execute(
                     "UPDATE monitors SET state = ?2, updated_at = datetime('now') WHERE id = ?1",
                     rusqlite::params![id.to_string(), state.to_string()],
+                )?;
+                Ok(())
+            })
+            .await?;
+        Ok(())
+    }
+
+    async fn set_push_token(
+        &self,
+        monitor_id: Uuid,
+        token_hash: &str,
+        created_at: jiff::Timestamp,
+    ) -> anyhow::Result<()> {
+        let token_hash = token_hash.to_string();
+        self.conn
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT INTO push_tokens (monitor_id, token_hash, created_at, last_heartbeat_at) VALUES (?1, ?2, ?3, NULL) ON CONFLICT(monitor_id) DO UPDATE SET token_hash = excluded.token_hash",
+                    rusqlite::params![monitor_id.to_string(), token_hash, created_at.to_string()],
+                )?;
+                Ok(())
+            })
+            .await?;
+        Ok(())
+    }
+
+    async fn get_push_token(&self, monitor_id: Uuid) -> anyhow::Result<Option<PushTokenRecord>> {
+        let result = self
+            .conn
+            .call(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT token_hash, created_at, last_heartbeat_at FROM push_tokens WHERE monitor_id = ?1",
+                )?;
+                let mut rows = stmt.query(rusqlite::params![monitor_id.to_string()])?;
+                if let Some(row) = rows.next()? {
+                    let token_hash: String = row.get(0)?;
+                    let created_at: String = row.get(1)?;
+                    let last_heartbeat_at: Option<String> = row.get(2)?;
+                    Ok(Some(PushTokenRecord {
+                        token_hash,
+                        created_at: created_at.parse::<jiff::Timestamp>().map_err(serde_err)?,
+                        last_heartbeat_at: last_heartbeat_at
+                            .map(|value| value.parse::<jiff::Timestamp>())
+                            .transpose()
+                            .map_err(serde_err)?,
+                    }))
+                } else {
+                    Ok(None)
+                }
+            })
+            .await?;
+        Ok(result)
+    }
+
+    async fn delete_push_token(&self, monitor_id: Uuid) -> anyhow::Result<()> {
+        self.conn
+            .call(move |conn| {
+                conn.execute(
+                    "DELETE FROM push_tokens WHERE monitor_id = ?1",
+                    rusqlite::params![monitor_id.to_string()],
+                )?;
+                Ok(())
+            })
+            .await?;
+        Ok(())
+    }
+
+    async fn record_push_heartbeat(
+        &self,
+        monitor_id: Uuid,
+        timestamp: jiff::Timestamp,
+    ) -> anyhow::Result<()> {
+        self.conn
+            .call(move |conn| {
+                conn.execute(
+                    "UPDATE push_tokens SET last_heartbeat_at = ?2 WHERE monitor_id = ?1",
+                    rusqlite::params![monitor_id.to_string(), timestamp.to_string()],
                 )?;
                 Ok(())
             })
@@ -536,4 +613,79 @@ fn row_to_incident(row: &rusqlite::Row) -> rusqlite::Result<Incident> {
         acknowledged: acknowledged != 0,
         notifications_sent: notifications_sent as u32,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn push_monitor() -> Monitor {
+        Monitor {
+            id: Uuid::new_v4(),
+            name: "Nightly job".to_string(),
+            monitor_type: MonitorType::Push,
+            config: MonitorConfig::Push { grace_seconds: 30 },
+            interval_seconds: 3600,
+            timeout_seconds: 0,
+            retries: 1,
+            enabled: true,
+            group: None,
+            tags: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn push_token_rotation_preserves_heartbeat_schedule() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        storage.migrate().await.unwrap();
+        let monitor = push_monitor();
+        storage.create_monitor(&monitor).await.unwrap();
+        let created_at = "2026-01-01T00:00:00Z".parse::<jiff::Timestamp>().unwrap();
+        let heartbeat_at = "2026-01-01T00:10:00Z".parse::<jiff::Timestamp>().unwrap();
+
+        storage
+            .set_push_token(monitor.id, "hash-one", created_at)
+            .await
+            .unwrap();
+        storage
+            .record_push_heartbeat(monitor.id, heartbeat_at)
+            .await
+            .unwrap();
+        storage
+            .set_push_token(
+                monitor.id,
+                "hash-two",
+                "2026-01-02T00:00:00Z".parse::<jiff::Timestamp>().unwrap(),
+            )
+            .await
+            .unwrap();
+
+        let record = storage.get_push_token(monitor.id).await.unwrap().unwrap();
+        assert_eq!(record.token_hash, "hash-two");
+        assert_eq!(record.created_at, created_at);
+        assert_eq!(record.last_heartbeat_at, Some(heartbeat_at));
+
+        storage.delete_push_token(monitor.id).await.unwrap();
+        assert!(storage.get_push_token(monitor.id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn deleting_monitor_deletes_push_token() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        storage.migrate().await.unwrap();
+        let monitor = push_monitor();
+        storage.create_monitor(&monitor).await.unwrap();
+        storage
+            .set_push_token(
+                monitor.id,
+                "hash",
+                "2026-01-01T00:00:00Z".parse::<jiff::Timestamp>().unwrap(),
+            )
+            .await
+            .unwrap();
+
+        storage.delete_monitor(monitor.id).await.unwrap();
+
+        assert!(storage.get_push_token(monitor.id).await.unwrap().is_none());
+    }
 }
