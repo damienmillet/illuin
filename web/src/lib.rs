@@ -55,6 +55,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(auth::routes(state.clone()))
         .merge(public_metrics::routes(state.clone()))
         .merge(status_pages::public_routes(state.clone()))
+        .merge(dashboard::asset_routes())
         .merge(dashboard)
         .fallback(not_found)
 }

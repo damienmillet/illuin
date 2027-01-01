@@ -8,8 +8,8 @@ use crate::monitor_dashboard::{
 use crate::AppState;
 use axum::{
     extract::{Query, State},
-    http::StatusCode,
-    response::Html,
+    http::{header, StatusCode},
+    response::{Html, IntoResponse, Response},
     routing::{get, post},
     Extension, Router,
 };
@@ -17,11 +17,62 @@ use illuin_core::{Monitor, MonitorFilter, MonitorState, MonitorStatusFilter};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
+const HTMX_JS: &str = include_str!("../assets/htmx-2.0.4.min.js");
+const HTMX_LICENSE: &str = include_str!("../assets/HTMX-LICENSE.txt");
+const DASHBOARD_SCRIPT: &str = r#"
+(function () {
+  var focusedActionId = null;
+  document.body.addEventListener("htmx:beforeRequest", function (event) {
+    var region = document.getElementById("monitor-status");
+    focusedActionId = event.detail.elt.id === "monitor-status" && region && region.contains(document.activeElement)
+      ? document.activeElement.id
+      : null;
+  });
+  document.body.addEventListener("htmx:afterSwap", function (event) {
+    if (event.detail.target.id !== "monitor-status" || !focusedActionId) { return; }
+    var action = document.getElementById(focusedActionId);
+    if (!action && document.activeElement === document.body) {
+      document.getElementById("refresh-statuses").focus({ preventScroll: true });
+    }
+    focusedActionId = null;
+  });
+  document.body.addEventListener("htmx:afterRequest", function (event) {
+    if (event.detail.elt.id !== "refresh-statuses") { return; }
+    document.getElementById("refresh-feedback").textContent = event.detail.successful
+      ? "Monitor statuses updated."
+      : "Monitor statuses could not be updated. Try again.";
+  });
+}());
+"#;
+
+pub fn asset_routes() -> Router {
+    Router::new()
+        .route("/assets/htmx.min.js", get(htmx_js))
+        .route("/assets/htmx.LICENSE.txt", get(htmx_license))
+}
+
+async fn htmx_js() -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        HTMX_JS,
+    )
+        .into_response()
+}
+
+async fn htmx_license() -> Response {
+    (
+        [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        HTMX_LICENSE,
+    )
+        .into_response()
+}
+
 /// Dashboard routes.
 pub fn routes(state: AppState) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/monitors", get(monitors_page).post(create_monitor))
+        .route("/monitors/status", get(monitor_status))
         .route("/monitors/new", get(new_monitor))
         .route(
             "/monitors/{id}/edit",
@@ -92,6 +143,29 @@ impl DashboardQuery {
     }
 }
 
+fn query_string(query: &DashboardQuery) -> String {
+    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+    if let Some(q) = &query.q {
+        serializer.append_pair("q", q);
+    }
+    if let Some(group) = &query.group {
+        serializer.append_pair("group", group);
+    }
+    if let Some(status) = &query.status {
+        serializer.append_pair("status", status);
+    }
+    serializer.finish()
+}
+
+fn with_query(path: &str, query: &DashboardQuery) -> String {
+    let query = query_string(query);
+    if query.is_empty() {
+        path.to_string()
+    } else {
+        format!("{path}?{query}")
+    }
+}
+
 async fn index(
     State(state): State<AppState>,
     Extension(ctx): Extension<AuthContext>,
@@ -102,6 +176,27 @@ async fn index(
         .list_monitors()
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let cards = load_cards(&state, &query).await?;
+    Ok(Html(render_page(&ctx, &all_monitors, &cards, &query)))
+}
+
+async fn monitor_status(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<AuthContext>,
+    Query(query): Query<DashboardQuery>,
+) -> Result<Html<String>, StatusCode> {
+    let cards = load_cards(&state, &query).await?;
+    Ok(Html(render_status_fragment(
+        &cards,
+        ctx.can_write(),
+        &query,
+    )))
+}
+
+async fn load_cards(
+    state: &AppState,
+    query: &DashboardQuery,
+) -> Result<Vec<(Monitor, MonitorState)>, StatusCode> {
     let monitors = state
         .storage
         .list_monitors_filtered(&query.filter()?)
@@ -117,7 +212,7 @@ async fn index(
             .unwrap_or_default();
         cards.push((monitor, monitor_state));
     }
-    Ok(Html(render_page(&ctx, &all_monitors, &cards, &query)))
+    Ok(cards)
 }
 
 fn status(monitor: &Monitor, state: MonitorState) -> (&'static str, &'static str) {
@@ -134,7 +229,7 @@ fn status(monitor: &Monitor, state: MonitorState) -> (&'static str, &'static str
 
 fn render_groups(cards: &[(Monitor, MonitorState)], can_write: bool) -> String {
     if cards.is_empty() {
-        return r#"<p class="empty-results" role="status">No monitors match these filters. <a href="/">Clear filters</a>.</p>"#.to_string();
+        return r#"<p class="empty-results">No monitors match these filters. <a id="clear-filters" href="/">Clear filters</a>.</p>"#.to_string();
     }
     let mut groups = BTreeMap::<String, Vec<&(Monitor, MonitorState)>>::new();
     for card in cards {
@@ -163,7 +258,7 @@ fn render_groups(cards: &[(Monitor, MonitorState)], can_write: bool) -> String {
                         .join(", ");
                     let actions = if can_write {
                         format!(
-                            "<div class=\"monitor-actions\"><a href=\"/monitors/{0}/edit\">Edit</a><form method=\"post\" action=\"/monitors/{0}/pause\"><button type=\"submit\">Pause</button></form><form method=\"post\" action=\"/monitors/{0}/resume\"><button type=\"submit\">Resume</button></form><form method=\"post\" action=\"/monitors/{0}/check\"><button type=\"submit\">Run now</button></form><a href=\"/monitors/{0}/delete\">Delete</a></div>",
+                            "<div class=\"monitor-actions\"><a id=\"edit-{0}\" href=\"/monitors/{0}/edit\">Edit</a><form method=\"post\" action=\"/monitors/{0}/pause\"><button id=\"pause-{0}\" type=\"submit\">Pause</button></form><form method=\"post\" action=\"/monitors/{0}/resume\"><button id=\"resume-{0}\" type=\"submit\">Resume</button></form><form method=\"post\" action=\"/monitors/{0}/check\"><button id=\"check-{0}\" type=\"submit\">Run now</button></form><a id=\"delete-{0}\" href=\"/monitors/{0}/delete\">Delete</a></div>",
                             monitor.id
                         )
                     } else {
@@ -175,12 +270,13 @@ fn render_groups(cards: &[(Monitor, MonitorState)], can_write: bool) -> String {
   <div class="monitor-type">{:?}</div>
   <div class="monitor-tags">{}</div>
   <span class="status-badge {class}">{text}</span>
-  <a href="/monitors/{}/latency">Latency chart</a>
+  <a id="latency-{}" href="/monitors/{}/latency">Latency chart</a>
   {}
 </article>"#,
                         escape_html(&monitor.name),
                         monitor.monitor_type,
                         escape_html(&tags),
+                        monitor.id,
                         monitor.id,
                         actions,
                     )
@@ -194,6 +290,33 @@ fn render_groups(cards: &[(Monitor, MonitorState)], can_write: bool) -> String {
         })
         .collect::<Vec<_>>()
         .join("")
+}
+
+fn render_refresh_controls(query: &DashboardQuery) -> String {
+    let page_url = escape_html(&with_query("/", query));
+    let fragment_url = escape_html(&with_query("/monitors/status", query));
+    format!(
+        r##"<div class="refresh-controls">
+<p id="refresh-description">Statuses refresh every 5 seconds. Automatic updates are silent for screen readers; use Refresh statuses for an announced on-demand update.</p>
+<a id="refresh-statuses" class="button" href="{}" hx-get="{}" hx-target="#monitor-status" hx-swap="outerHTML">Refresh statuses</a>
+<span id="refresh-feedback" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></span>
+</div>
+<noscript><p>Automatic refresh requires JavaScript. Refresh statuses reloads the filtered dashboard without it.</p></noscript>"##,
+        page_url, fragment_url
+    )
+}
+
+fn render_status_fragment(
+    cards: &[(Monitor, MonitorState)],
+    can_write: bool,
+    query: &DashboardQuery,
+) -> String {
+    let fragment_url = escape_html(&with_query("/monitors/status", query));
+    format!(
+        r##"<div id="monitor-status" role="region" aria-label="Monitor statuses" aria-live="off" aria-describedby="refresh-description" hx-get="{}" hx-trigger="every 5s" hx-target="#monitor-status" hx-swap="outerHTML" hx-sync="this:replace">{}</div>"##,
+        fragment_url,
+        render_groups(cards, can_write)
+    )
 }
 
 fn render_page(
@@ -254,13 +377,15 @@ fn render_page(
     format!(
         r#"<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Illuin — Uptime Monitor</title><script src="https://unpkg.com/htmx.org@2.0.4"></script>
+<title>Illuin — Uptime Monitor</title><script src="/assets/htmx.min.js" defer></script>
 <style>
 :root {{ color-scheme:light dark; }} * {{ box-sizing:border-box; }} body {{ font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; padding:2rem; max-width:1200px; margin:auto; }}
-a {{ color:#2563eb; }} .auth-bar {{ display:flex; justify-content:flex-end; gap:1rem; color:#888; }} .link-button {{ border:0; background:none; color:#2563eb; cursor:pointer; text-decoration:underline; }}
+a {{ color:#2563eb; }} :focus-visible {{ outline:3px solid #2563eb; outline-offset:3px; }} .auth-bar {{ display:flex; justify-content:flex-end; gap:1rem; color:#888; }} .link-button {{ border:0; background:none; color:#2563eb; cursor:pointer; text-decoration:underline; }}
 .setup-banner {{ border:1px solid #f59e0b; background:#fef3c7; color:#92400e; padding:1rem; margin:1rem 0; }}
 .filters {{ display:grid; grid-template-columns:2fr 1fr 1fr auto; gap:12px; align-items:end; padding:16px; margin:20px 0; border:1px solid #ddd; border-radius:8px; }}
 .filters label {{ display:grid; gap:4px; font-size:.85rem; font-weight:600; }} .filters input,.filters select,.filters button {{ padding:8px; font:inherit; }}
+.refresh-controls {{ display:flex; gap:16px; align-items:center; margin:20px 0; }} .refresh-controls p {{ flex:1; }} .button {{ display:inline-block; border:1px solid #2563eb; border-radius:4px; padding:8px 12px; text-decoration:none; white-space:nowrap; }}
+.visually-hidden {{ position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }}
 .monitor-group {{ margin-top:24px; }} .monitor-group h2 {{ font-size:1rem; border-bottom:1px solid #ddd; padding-bottom:8px; }}
 .monitor-grid {{ display:grid; gap:1rem; grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); }}
 .monitor-card {{ border:1px solid #ddd; border-left-width:4px; border-radius:8px; padding:1rem; }} .monitor-card.up {{ border-left-color:#22c55e; }} .monitor-card.down {{ border-left-color:#ef4444; }}
@@ -269,7 +394,7 @@ a {{ color:#2563eb; }} .auth-bar {{ display:flex; justify-content:flex-end; gap:
 .status-badge {{ display:inline-block; padding:.15rem .5rem; border-radius:4px; font-size:.75rem; font-weight:600; text-transform:uppercase; background:#e5e7eb; }}
 .status-badge.up {{ background:#dcfce7; color:#166534; }} .status-badge.down {{ background:#fee2e2; color:#991b1b; }} .status-badge.degraded,.status-badge.maintenance {{ background:#fef3c7; color:#92400e; }}
 .empty-results {{ padding:24px; border:1px dashed #888; }}
-@media(max-width:800px) {{ .filters {{ grid-template-columns:1fr; }} }} @media(prefers-color-scheme:dark) {{ .monitor-card,.filters {{ border-color:#333; }} }}
+@media(max-width:800px) {{ .filters {{ grid-template-columns:1fr; }} .refresh-controls {{ align-items:flex-start; flex-direction:column; }} }} @media(prefers-color-scheme:dark) {{ .monitor-card,.filters {{ border-color:#333; }} }}
 </style></head><body><h1>Illuin</h1><p>Self-hosted uptime monitor</p>{}{}
 <p><a href="/dashboard/status-pages">Manage status pages</a></p>
 <form class="filters" method="get" action="/">
@@ -279,6 +404,9 @@ a {{ color:#2563eb; }} .auth-bar {{ display:flex; justify-content:flex-end; gap:
 <button type="submit">Apply filters</button>
 </form>
 {}
+{}
+<footer><small>HTMX 2.0.4 · <a href="/assets/htmx.LICENSE.txt">Zero-Clause BSD license</a></small></footer>
+<script>{}</script>
 </body></html>"#,
         auth_bar(ctx),
         create_link,
@@ -286,7 +414,9 @@ a {{ color:#2563eb; }} .auth-bar {{ display:flex; justify-content:flex-end; gap:
         ungrouped_selected,
         group_options,
         status_options,
-        render_groups(cards, ctx.can_write()),
+        render_refresh_controls(query),
+        render_status_fragment(cards, ctx.can_write(), query),
+        DASHBOARD_SCRIPT,
     )
 }
 
@@ -301,7 +431,16 @@ async fn monitors_page(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{build_router, mcp::McpConfig, runtime::MonitorRuntime};
+    use axum::{
+        body::{to_bytes, Body},
+        http::Request,
+    };
     use illuin_core::{MonitorConfig, MonitorType};
+    use illuin_storage::{SqliteStorage, Storage};
+    use sha2::{Digest, Sha256};
+    use std::sync::Arc;
+    use tower::ServiceExt;
     use uuid::Uuid;
 
     fn monitor() -> Monitor {
@@ -317,6 +456,18 @@ mod tests {
             group: Some("Infra <img src=x>".to_string()),
             tags: vec!["prod & eu".to_string()],
         }
+    }
+
+    fn attribute(html: &str, id: &str, name: &str) -> String {
+        let id_marker = format!("id=\"{id}\"");
+        let id_position = html.find(&id_marker).unwrap();
+        let tag_start = html[..id_position].rfind('<').unwrap();
+        let tag_end = id_position + html[id_position..].find('>').unwrap();
+        let tag = &html[tag_start..=tag_end];
+        let name_marker = format!("{name}=\"");
+        let name_position = tag.find(&name_marker).unwrap() + name_marker.len();
+        let value_end = tag[name_position..].find('"').unwrap() + name_position;
+        tag[name_position..value_end].to_string()
     }
 
     #[test]
@@ -349,10 +500,201 @@ mod tests {
     }
 
     #[test]
-    fn empty_results_are_accessible() {
+    fn refresh_markup_preserves_filters_and_accessibility() {
+        let monitor = monitor();
+        let query = DashboardQuery {
+            q: Some("API & \"production\"".to_string()),
+            group: Some("Infra/EU".to_string()),
+            status: Some("down".to_string()),
+        };
+        let html = render_page(
+            &AuthContext::SetupMode,
+            std::slice::from_ref(&monitor),
+            &[(monitor.clone(), MonitorState::Down)],
+            &query,
+        );
+
+        assert!(html.contains("<script src=\"/assets/htmx.min.js\" defer></script>"));
+        assert!(!html.contains("unpkg.com"));
+        assert!(!html.contains("src=\"https://"));
+        assert!(!html.contains("src=\"http://"));
+        assert_eq!(attribute(&html, "monitor-status", "hx-trigger"), "every 5s");
+        assert_eq!(attribute(&html, "monitor-status", "aria-live"), "off");
+        assert_eq!(
+            attribute(&html, "monitor-status", "aria-describedby"),
+            "refresh-description"
+        );
+        assert_eq!(attribute(&html, "refresh-feedback", "role"), "status");
+        assert_eq!(attribute(&html, "refresh-feedback", "aria-live"), "polite");
+        assert_eq!(attribute(&html, "refresh-feedback", "aria-atomic"), "true");
+
+        let fragment_url = attribute(&html, "monitor-status", "hx-get").replace("&amp;", "&");
+        let fragment_url = url::Url::parse(&format!("http://127.0.0.1{fragment_url}")).unwrap();
+        let parameters = fragment_url
+            .query_pairs()
+            .into_owned()
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(parameters.get("q").map(String::as_str), query.q.as_deref());
+        assert_eq!(
+            parameters.get("group").map(String::as_str),
+            query.group.as_deref()
+        );
+        assert_eq!(
+            parameters.get("status").map(String::as_str),
+            query.status.as_deref()
+        );
+
+        let manual_url = attribute(&html, "refresh-statuses", "href").replace("&amp;", "&");
+        let manual_url = url::Url::parse(&format!("http://127.0.0.1{manual_url}")).unwrap();
+        let manual_parameters = manual_url
+            .query_pairs()
+            .into_owned()
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(manual_parameters, parameters);
+        assert!(DASHBOARD_SCRIPT.contains("htmx:afterSwap"));
+        assert!(
+            DASHBOARD_SCRIPT.contains("if (!action && document.activeElement === document.body)")
+        );
+        assert!(DASHBOARD_SCRIPT.contains(
+            "document.getElementById(\"refresh-statuses\").focus({ preventScroll: true })"
+        ));
+        assert!(DASHBOARD_SCRIPT.contains("htmx:afterRequest"));
+        assert!(
+            html.find("<form class=\"filters\"").unwrap()
+                < html.find("id=\"monitor-status\"").unwrap()
+        );
+    }
+
+    #[test]
+    fn empty_results_are_not_a_nested_live_region() {
         let html = render_groups(&[], false);
-        assert!(html.contains("role=\"status\""));
+        assert!(!html.contains("role=\"status\""));
+        assert!(!html.contains("aria-live="));
         assert!(html.contains("No monitors match these filters"));
-        assert!(html.contains("Clear filters"));
+        assert!(html.contains("id=\"clear-filters\""));
+    }
+
+    #[tokio::test]
+    async fn embedded_asset_routes_serve_official_js_and_license() {
+        let app = asset_routes();
+        let response = app
+            .clone()
+            .oneshot(
+                Request::get("/assets/htmx.min.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/javascript; charset=utf-8"
+        );
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        assert_eq!(body.as_ref(), HTMX_JS.as_bytes());
+        assert_eq!(
+            format!("{:x}", Sha256::digest(HTMX_JS.as_bytes())),
+            "e209dda5c8235479f3166defc7750e1dbcd5a5c1808b7792fc2e6733768fb447"
+        );
+
+        let response = app
+            .oneshot(
+                Request::get("/assets/htmx.LICENSE.txt")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/plain; charset=utf-8"
+        );
+        let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        assert_eq!(body.as_ref(), HTMX_LICENSE.as_bytes());
+        assert!(HTMX_LICENSE.contains("Zero-Clause BSD"));
+        assert_eq!(
+            format!("{:x}", Sha256::digest(HTMX_LICENSE.as_bytes())),
+            "d3d2456f76414f2456104660ebd65aff1c04cd7966b942bdabd63f3cdb316a38"
+        );
+    }
+
+    #[tokio::test]
+    async fn status_route_returns_refreshed_filtered_fragment() {
+        let concrete = Arc::new(SqliteStorage::new_in_memory().await.unwrap());
+        concrete.migrate().await.unwrap();
+        let mut matching = monitor();
+        matching.name = "API".to_string();
+        matching.group = Some("Infra".to_string());
+        let mut other = monitor();
+        other.name = "Worker".to_string();
+        other.group = Some("Other".to_string());
+        concrete.create_monitor(&matching).await.unwrap();
+        concrete.create_monitor(&other).await.unwrap();
+        concrete
+            .set_monitor_state(matching.id, MonitorState::Down)
+            .await
+            .unwrap();
+        concrete
+            .set_monitor_state(other.id, MonitorState::Down)
+            .await
+            .unwrap();
+        let storage: Arc<dyn Storage> = concrete.clone();
+        let state = AppState {
+            storage: storage.clone(),
+            admin_token: None,
+            mcp: McpConfig::default(),
+            auth: crate::auth::AuthConfig::default(),
+            runtime: Arc::new(MonitorRuntime::new(storage)),
+        };
+
+        let response = build_router(state.clone())
+            .oneshot(
+                Request::get("/monitors/status?q=API&group=Infra&status=down")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let html = String::from_utf8(body.to_vec()).unwrap();
+        assert!(!html.contains("<!DOCTYPE html>"));
+        assert!(html.contains("API"));
+        assert!(!html.contains("Worker"));
+        assert!(html.contains(">Down</span>"));
+        assert_eq!(attribute(&html, "monitor-status", "hx-trigger"), "every 5s");
+
+        concrete
+            .set_monitor_state(matching.id, MonitorState::Up)
+            .await
+            .unwrap();
+        let response = build_router(state.clone())
+            .oneshot(
+                Request::get("/monitors/status?q=API&group=Infra&status=down")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let html = String::from_utf8(body.to_vec()).unwrap();
+        assert!(html.contains("No monitors match these filters"));
+        assert!(!html.contains(">Down</span>"));
+
+        let response = build_router(state)
+            .oneshot(
+                Request::get("/monitors/status?q=API&group=Infra&status=up")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let html = String::from_utf8(body.to_vec()).unwrap();
+        assert!(html.contains("API"));
+        assert!(html.contains(">Up</span>"));
+        assert!(!html.contains("Worker"));
     }
 }
