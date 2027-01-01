@@ -24,6 +24,7 @@ Self-hosted uptime monitor and status pages in Rust. A single static binary, zer
 - **REST API** — everything controllable via API
 - **MCP server** — scoped monitoring tools for AI agents over Streamable HTTP
 - **Dashboard** — server-rendered UI with HTMX, dark mode, user authentication
+- **Public status pages** — curated monitor groups with current states and 24-hour uptime
 - **Notifications** — webhook, Discord, Slack, ntfy, SMTP email, Telegram
 - **Anti-false-positives** — retry thresholds, deduplicated alerts
 - **Scheduled maintenance** — one-time, daily, and weekly windows with IANA timezones
@@ -217,6 +218,16 @@ sudo illuin user remove admin
 ```
 
 Once a user exists, dashboard routes redirect to `/login`. Sessions use an `HttpOnly`, `SameSite=Lax` cookie; only a SHA-256 hash of the session token is stored in the database, and passwords are hashed with argon2id. Set `ILLUIN_SECURE_COOKIES=1` when serving over HTTPS (e.g. behind a reverse proxy). `ILLUIN_SESSION_TTL_SECONDS` controls the session lifetime.
+
+## Public Status Pages
+
+Operators manage pages at `/dashboard/status-pages`. These routes use the same session middleware and setup-mode behavior as the rest of the dashboard: once a user exists, editing requires a valid session; while no user exists, the setup warning remains visible and editing is unprotected. REST management uses the separate admin Bearer token when `ILLUIN_ADMIN_TOKEN` is configured.
+
+A published page is anonymously readable at `/status/{slug}` without an admin, MCP, or session token. Slugs are unique and contain 1–64 lowercase letters, digits, or interior hyphens. Draft (unpublished) pages and unknown slugs both return `404`. Publishing, editing, and replacing monitor associations take effect immediately; deleting a page removes its associations without deleting its monitors.
+
+Each page contains an ordered selection of monitors. Monitors from one group can be curated into a page, the same monitors can appear on multiple pages, and a page can combine several groups. Public HTML shows only the page name, slug, optional description, monitor names, current states, and uptime percentages over the last 24 hours. Monitor URLs, headers, credentials, tokens, tags, groups, check errors, and other configuration are never included. All user-controlled HTML is escaped.
+
+Page creation and updates replace their details and associations in one SQLite transaction. In the dashboard, association order follows the monitor list; REST clients can provide an explicit order with the `monitor_ids` array. Drag-and-drop ordering, timelines, themes, SVG badges, JSON metrics, subscribers, RSS, and per-page ownership are not included in this version.
 
 ## Maintenance Windows
 
@@ -495,6 +506,30 @@ Test alerts call only the notifiers: they do not create checks or incidents, cha
 | `GET` | `/api/maintenance/{id}` | Get a maintenance window |
 | `PUT` | `/api/maintenance/{id}` | Replace a maintenance window |
 | `DELETE` | `/api/maintenance/{id}` | Delete a maintenance window and restore affected monitors if needed |
+
+### Status pages
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `GET` | `/api/status-pages` | List pages and their ordered `monitor_ids` |
+| `POST` | `/api/status-pages` | Create a page and its associations atomically |
+| `GET` | `/api/status-pages/{id}` | Get a page and its ordered `monitor_ids` |
+| `PUT` | `/api/status-pages/{id}` | Replace page details, publication state, and associations atomically |
+| `DELETE` | `/api/status-pages/{id}` | Delete a page and cascade to its associations |
+
+Create and update bodies have the same shape:
+
+```json
+{
+  "name": "Production",
+  "slug": "production",
+  "description": "Current state of production services",
+  "public": true,
+  "monitor_ids": ["<first-monitor-id>", "<second-monitor-id>"]
+}
+```
+
+`public` and `monitor_ids` default to `false` and `[]` when omitted. Unknown monitor IDs and duplicate associations return `400`, invalid fields return `400`, duplicate slugs return `409`, and unknown page IDs return `404`. These management endpoints require the admin Bearer token when configured; the anonymous HTML endpoint is `GET /status/{slug}`.
 
 ### Status
 

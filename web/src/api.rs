@@ -3,6 +3,10 @@
 use crate::{
     notifications::NotificationTestResult,
     runtime::{validate_maintenance_window, HeartbeatOutcome, MonitorInMaintenance},
+    status_pages::{
+        create_page, delete_page, list_pages, load_page, update_page, StatusPageInput,
+        StatusPageResponse,
+    },
     AppState,
 };
 use axum::{
@@ -51,7 +55,70 @@ pub fn routes(state: AppState) -> Router {
             post(acknowledge_incident),
         )
         .route("/api/status", get(global_status))
+        .route(
+            "/api/status-pages",
+            get(list_status_pages).post(create_status_page),
+        )
+        .route(
+            "/api/status-pages/{id}",
+            get(get_status_page)
+                .put(update_status_page)
+                .delete(delete_status_page),
+        )
         .with_state(state)
+}
+
+#[derive(Serialize)]
+struct StatusPageListResponse {
+    pages: Vec<StatusPageResponse>,
+}
+
+async fn list_status_pages(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<StatusPageListResponse>, StatusCode> {
+    verify_token(&headers, &state)?;
+    Ok(Json(StatusPageListResponse {
+        pages: list_pages(&state).await?,
+    }))
+}
+
+async fn create_status_page(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<StatusPageInput>,
+) -> Result<(StatusCode, Json<StatusPageResponse>), StatusCode> {
+    verify_token(&headers, &state)?;
+    Ok((StatusCode::CREATED, Json(create_page(&state, input).await?)))
+}
+
+async fn get_status_page(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<Json<StatusPageResponse>, StatusCode> {
+    verify_token(&headers, &state)?;
+    Ok(Json(load_page(&state, id).await?))
+}
+
+async fn update_status_page(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(input): Json<StatusPageInput>,
+) -> Result<Json<StatusPageResponse>, StatusCode> {
+    verify_token(&headers, &state)?;
+    Ok(Json(update_page(&state, id, input).await?))
+}
+
+async fn delete_status_page(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, StatusCode> {
+    verify_token(&headers, &state)?;
+    delete_page(&state, id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Verify the admin token from the Authorization header.

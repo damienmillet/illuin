@@ -7,6 +7,7 @@ pub mod health;
 pub mod mcp;
 pub mod notifications;
 pub mod runtime;
+pub mod status_pages;
 
 use auth::AuthConfig;
 use axum::{
@@ -33,15 +34,18 @@ pub struct AppState {
 
 /// Build the full application router.
 pub fn build_router(state: AppState) -> Router {
-    let dashboard = dashboard::routes(state.clone()).layer(middleware::from_fn_with_state(
-        state.clone(),
-        auth::require_auth,
-    ));
+    let dashboard = dashboard::routes(state.clone())
+        .merge(status_pages::dashboard_routes(state.clone()))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth::require_auth,
+        ));
     Router::new()
         .merge(health::routes())
         .merge(api::routes(state.clone()))
         .merge(mcp::routes(state.clone()))
         .merge(auth::routes(state.clone()))
+        .merge(status_pages::public_routes(state.clone()))
         .merge(dashboard)
         .fallback(not_found)
 }

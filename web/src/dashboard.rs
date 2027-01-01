@@ -12,7 +12,7 @@ pub fn routes(state: AppState) -> Router {
         .with_state(state)
 }
 
-fn auth_bar(ctx: &AuthContext) -> String {
+pub(crate) fn auth_bar(ctx: &AuthContext) -> String {
     match ctx {
         AuthContext::Authenticated(user) => format!(
             r#"<div class="auth-bar">
@@ -81,6 +81,7 @@ async fn index(
     );
 
     html.push_str(&auth_bar(&ctx));
+    html.push_str(r#"    <p><a href="/dashboard/status-pages">Manage status pages</a></p>"#);
 
     html.push_str(
         r#"    <div class="monitor-grid">

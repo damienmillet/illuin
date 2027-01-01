@@ -605,6 +605,71 @@ pub struct UptimeSummary {
     pub total_downtime_seconds: u64,
 }
 
+/// A curated public status page.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StatusPage {
+    pub id: Uuid,
+    pub name: String,
+    pub slug: String,
+    pub description: Option<String>,
+    pub public: bool,
+    pub created_at: jiff::Timestamp,
+}
+
+impl StatusPage {
+    pub fn new(name: String, slug: String, description: Option<String>, public: bool) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            name,
+            slug,
+            description,
+            public,
+            created_at: jiff::Timestamp::now(),
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), Vec<String>> {
+        let mut errors = Vec::new();
+        if self.name.trim().is_empty() {
+            errors.push("name must not be empty".to_string());
+        }
+        if self.slug.is_empty() || self.slug.len() > 64 {
+            errors.push("slug must contain between 1 and 64 characters".to_string());
+        } else if !self
+            .slug
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            || !self
+                .slug
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric())
+            || !self
+                .slug
+                .chars()
+                .last()
+                .is_some_and(|c| c.is_ascii_alphanumeric())
+        {
+            errors.push(
+                "slug must use lowercase letters, digits, and interior hyphens only".to_string(),
+            );
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+    }
+}
+
+/// An ordered monitor association on a status page.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StatusPageMonitor {
+    pub status_page_id: Uuid,
+    pub monitor_id: Uuid,
+    pub display_order: u32,
+}
+
 /// Role of a dashboard user.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
@@ -650,6 +715,29 @@ impl User {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_page_validates_public_slugs() {
+        let valid = StatusPage::new(
+            "Production".to_string(),
+            "production-eu-1".to_string(),
+            None,
+            true,
+        );
+        assert!(valid.validate().is_ok());
+
+        for slug in [
+            "",
+            "-production",
+            "production-",
+            "Production",
+            "prod_eu",
+            "a".repeat(65).as_str(),
+        ] {
+            let page = StatusPage::new("Production".to_string(), slug.to_string(), None, true);
+            assert!(page.validate().is_err(), "slug should be invalid: {slug}");
+        }
+    }
 
     #[test]
     fn test_monitor_type_serde() {

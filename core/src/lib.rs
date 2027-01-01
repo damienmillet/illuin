@@ -13,7 +13,7 @@ pub use model::{
     is_supported_latency_period, CheckDetails, CheckResult, DnsRecordType, HourlyAggregate,
     Incident, IncidentCause, LatencySummary, MaintenanceRecurrence, MaintenanceState,
     MaintenanceWindow, Monitor, MonitorConfig, MonitorState, MonitorType, RetentionReport,
-    UptimeSummary, User, UserRole, LATENCY_PERIODS_HOURS,
+    StatusPage, StatusPageMonitor, UptimeSummary, User, UserRole, LATENCY_PERIODS_HOURS,
 };
 pub use scheduler::Scheduler;
 pub use state_machine::{StateMachine, StateTransition};
