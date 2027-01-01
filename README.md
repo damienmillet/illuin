@@ -464,6 +464,14 @@ All API endpoints require `Authorization: Bearer <token>` header when `ILLUIN_AD
 
 Unknown routes return `404 Not Found`: a JSON body `{"error": "not found", "path": "..."}` for `/api/*` paths, an HTML page for all other paths.
 
+### Scoped API tokens
+
+Revocable API tokens complement the admin break-glass token. `POST /api/tokens` with `{"name":"CI","scope":"read"}` or `{"scope":"write"}` creates a token; `GET /api/tokens` lists metadata; and `DELETE /api/tokens/{id}` revokes it. These management routes require `ILLUIN_ADMIN_TOKEN` and return `403` for every scoped token, including write tokens. When no admin token is configured, the existing open API behavior is preserved for normal routes, but token management remains forbidden.
+
+Read tokens allow `GET`, `HEAD`, and `OPTIONS`; mutations return `403`. Write tokens allow reads and mutations but cannot manage tokens. The admin credential retains full access. Unknown and revoked tokens receive `401`, and revocation persists in SQLite across restarts. To rotate a token, create its replacement and then revoke the old ID.
+
+Raw tokens are generated with high-entropy randomness and returned only in the creation response. Only their SHA-256 hashes are stored (migration 7); authentication compares hashes in constant time. List responses and logs contain neither raw tokens nor hashes. Authorization is applied centrally to the API router so new routes inherit scope checks. Dedicated push heartbeat tokens and MCP read/write authentication remain independent and unchanged.
+
 ### Monitors
 
 | Method | Endpoint | Description |

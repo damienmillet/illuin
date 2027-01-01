@@ -12,6 +12,7 @@ use crate::{
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
+    middleware,
     response::Json,
     routing::{get, post},
     Router,
@@ -26,7 +27,7 @@ use uuid::Uuid;
 
 /// API routes.
 pub fn routes(state: AppState) -> Router {
-    Router::new()
+    let app = Router::new()
         .route("/api/monitors", get(list_monitors).post(create_monitor))
         .route(
             "/api/monitors/{id}",
@@ -66,7 +67,12 @@ pub fn routes(state: AppState) -> Router {
                 .put(update_status_page)
                 .delete(delete_status_page),
         )
-        .with_state(state)
+        .merge(crate::api_tokens::management_routes())
+        .with_state(state.clone());
+    app.layer(middleware::from_fn_with_state(
+        state,
+        crate::api_tokens::authorize,
+    ))
 }
 
 #[derive(Serialize)]

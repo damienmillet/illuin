@@ -145,6 +145,20 @@ CREATE INDEX IF NOT EXISTS idx_sessions_user
     ON sessions(user_id);
 "#;
 
+pub const MIGRATION_7: &str = r#"
+CREATE TABLE IF NOT EXISTS api_tokens (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    scope TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    revoked_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_api_tokens_hash
+ON api_tokens(token_hash);
+"#;
+
 /// All migrations in order.
 pub const MIGRATIONS: &[&str] = &[
     MIGRATION_1,
@@ -153,4 +167,5 @@ pub const MIGRATIONS: &[&str] = &[
     MIGRATION_4,
     MIGRATION_5,
     MIGRATION_6,
+    MIGRATION_7,
 ];

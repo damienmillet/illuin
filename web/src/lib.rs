@@ -1,6 +1,7 @@
 //! Web server, REST API and dashboard for Illuin.
 
 pub mod api;
+pub mod api_tokens;
 pub mod auth;
 pub mod dashboard;
 pub mod health;
