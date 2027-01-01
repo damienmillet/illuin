@@ -157,6 +157,90 @@ impl fmt::Display for IncidentCause {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MonitorStatusFilter {
+    Up,
+    Down,
+    Degraded,
+    Maintenance,
+    Paused,
+}
+
+impl MonitorStatusFilter {
+    pub const ALL: [Self; 5] = [
+        Self::Up,
+        Self::Down,
+        Self::Degraded,
+        Self::Maintenance,
+        Self::Paused,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Up => "up",
+            Self::Down => "down",
+            Self::Degraded => "degraded",
+            Self::Maintenance => "maintenance",
+            Self::Paused => "paused",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|status| status.as_str() == value)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MonitorFilter {
+    pub q: Option<String>,
+    pub group: Option<String>,
+    pub status: Option<MonitorStatusFilter>,
+}
+
+impl MonitorFilter {
+    pub fn matches_metadata(&self, monitor: &Monitor) -> bool {
+        if let Some(expected) = &self.group {
+            if monitor.group.as_deref().unwrap_or("") != expected {
+                return false;
+            }
+        }
+        if let Some(query) = &self.q {
+            let query = query.trim().to_lowercase();
+            if !query.is_empty() {
+                let name = monitor.name.to_lowercase();
+                let group = monitor.group.as_deref().unwrap_or("").to_lowercase();
+                let tags = monitor
+                    .tags
+                    .iter()
+                    .any(|tag| tag.to_lowercase().contains(&query));
+                if !name.contains(&query) && !group.contains(&query) && !tags {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    pub fn matches_status(&self, monitor: &Monitor, state: MonitorState) -> bool {
+        let Some(expected) = self.status else {
+            return true;
+        };
+        if !monitor.enabled {
+            return expected == MonitorStatusFilter::Paused;
+        }
+        match expected {
+            MonitorStatusFilter::Up => state == MonitorState::Up,
+            MonitorStatusFilter::Down => state == MonitorState::Down,
+            MonitorStatusFilter::Degraded => state == MonitorState::Degraded,
+            MonitorStatusFilter::Maintenance => state == MonitorState::Maintenance,
+            MonitorStatusFilter::Paused => false,
+        }
+    }
+}
+
 /// A monitor configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Monitor {

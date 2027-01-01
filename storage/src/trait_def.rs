@@ -6,8 +6,8 @@
 use async_trait::async_trait;
 use illuin_core::{
     CheckResult, HourlyAggregate, Incident, LatencySummary, MaintenanceState, MaintenanceWindow,
-    Monitor, MonitorState, RetentionReport, StatusPage, StatusPageMonitor, StatusTimeline,
-    UptimeSummary, User,
+    Monitor, MonitorFilter, MonitorState, RetentionReport, StatusPage, StatusPageMonitor,
+    StatusTimeline, UptimeSummary, User,
 };
 use uuid::Uuid;
 
@@ -69,6 +69,28 @@ pub trait Storage: Send + Sync {
 
     /// List all monitors.
     async fn list_monitors(&self) -> anyhow::Result<Vec<Monitor>>;
+
+    /// List monitors matching literal metadata and effective operational-state filters.
+    async fn list_monitors_filtered(&self, filter: &MonitorFilter) -> anyhow::Result<Vec<Monitor>> {
+        let monitors = self.list_monitors().await?;
+        let mut filtered = Vec::new();
+        for monitor in monitors {
+            if !filter.matches_metadata(&monitor) {
+                continue;
+            }
+            if filter.status.is_some() {
+                let state = self
+                    .get_monitor_state(monitor.id)
+                    .await?
+                    .unwrap_or_default();
+                if !filter.matches_status(&monitor, state) {
+                    continue;
+                }
+            }
+            filtered.push(monitor);
+        }
+        Ok(filtered)
+    }
 
     async fn get_monitor_state(&self, id: Uuid) -> anyhow::Result<Option<MonitorState>>;
 

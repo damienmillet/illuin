@@ -480,6 +480,14 @@ Unknown routes return `404 Not Found`: a JSON body `{"error": "not found", "path
 | `POST` | `/api/monitors/{id}/push-token` | Rotate a push monitor token and return the new raw token once |
 | `POST` | `/api/push/{id}` | Record a heartbeat using the dedicated push bearer token |
 
+`GET /api/monitors` accepts optional `q`, `group`, and `status` query parameters, combined with AND:
+
+- `q` is a trimmed, Unicode-lowercase, literal substring matched against monitor name, group, and every tag. `%` and `_` have no wildcard meaning.
+- `group` is an exact, case-sensitive group match. Omit it for all groups; use `group=` to select monitors without a group.
+- `status` accepts `up`, `down`, `degraded`, `maintenance`, or `paused`. It uses the persisted monitor state, with `paused` taking precedence when the monitor is disabled. Other values return `400`.
+
+For example, `GET /api/monitors?q=PROD&group=Infra&status=down` returns only matching monitors in the existing response shape. No match returns `200` with `{"monitors":[]}`; omitting all parameters preserves the unfiltered list. The dashboard uses the same semantics at `/?q=...&group=...&status=...`, groups cards by monitor group, and provides an accessible empty-result message. Its group selector uses `__ungrouped__` as a UI alias for the REST `group=` behavior. Query values and monitor metadata are HTML-escaped. Saved filters, custom dashboards, and drag-and-drop reordering remain out of scope.
+
 ### Notification chain tests
 
 `POST /api/notifications/test` sends a real test message through every configured notification channel. To test one channel independently, add its name as a query parameter, for example `POST /api/notifications/test?channel=smtp`. Channel names are their configuration type (`webhook`, `discord`, `slack`, `ntfy`, `smtp`, or `telegram`); identical types are disambiguated in configuration order as `smtp:2`, `smtp:3`, and so on. The endpoint uses the same admin bearer authentication as the other API routes.
