@@ -17,7 +17,8 @@ use axum::{
     Router,
 };
 use illuin_core::{
-    is_supported_latency_period, Incident, LatencySummary, MaintenanceWindow, Monitor, MonitorState,
+    is_supported_latency_period, Incident, LatencySummary, MaintenanceWindow, Monitor,
+    MonitorFilter, MonitorState, MonitorStatusFilter,
 };
 use illuin_storage::AcknowledgementOutcome;
 use serde::{Deserialize, Serialize};
@@ -168,6 +169,28 @@ struct MonitorListResponse {
     monitors: Vec<Monitor>,
 }
 
+#[derive(Default, Deserialize)]
+struct MonitorListQuery {
+    q: Option<String>,
+    group: Option<String>,
+    status: Option<String>,
+}
+
+impl MonitorListQuery {
+    fn filter(&self) -> Result<MonitorFilter, StatusCode> {
+        let status = self
+            .status
+            .as_deref()
+            .map(|status| MonitorStatusFilter::parse(status).ok_or(StatusCode::BAD_REQUEST))
+            .transpose()?;
+        Ok(MonitorFilter {
+            q: self.q.clone(),
+            group: self.group.clone(),
+            status,
+        })
+    }
+}
+
 #[derive(Serialize)]
 struct CreateMonitorResponse {
     #[serde(flatten)]
@@ -184,11 +207,12 @@ struct PushTokenResponse {
 async fn list_monitors(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(query): Query<MonitorListQuery>,
 ) -> Result<Json<MonitorListResponse>, StatusCode> {
     verify_token(&headers, &state)?;
     let monitors = state
         .storage
-        .list_monitors()
+        .list_monitors_filtered(&query.filter()?)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(MonitorListResponse { monitors }))
@@ -1422,5 +1446,78 @@ mod tests {
 
         let response = send(&app, admin_request("DELETE", &monitor_uri, None)).await;
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn monitor_list_filters_are_composable_and_backward_compatible() {
+        let (app, storage) = test_app().await;
+        let production = Monitor {
+            id: Uuid::new_v4(),
+            name: "API Production".to_string(),
+            monitor_type: MonitorType::Push,
+            config: MonitorConfig::Push { grace_seconds: 30 },
+            interval_seconds: 60,
+            timeout_seconds: 0,
+            retries: 1,
+            enabled: true,
+            group: Some("Infra".to_string()),
+            tags: vec!["prod".to_string()],
+        };
+        let other = Monitor {
+            id: Uuid::new_v4(),
+            name: "Worker".to_string(),
+            monitor_type: MonitorType::Push,
+            config: MonitorConfig::Push { grace_seconds: 30 },
+            interval_seconds: 60,
+            timeout_seconds: 0,
+            retries: 1,
+            enabled: true,
+            group: Some("Other".to_string()),
+            tags: Vec::new(),
+        };
+        storage.create_monitor(&production).await.unwrap();
+        storage.create_monitor(&other).await.unwrap();
+        storage
+            .set_monitor_state(production.id, MonitorState::Down)
+            .await
+            .unwrap();
+
+        let response = send(&app, admin_request("GET", "/api/monitors", None)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            read_json(response).await["monitors"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+
+        let response = send(
+            &app,
+            admin_request("GET", "/api/monitors?q=PROD&group=Infra&status=down", None),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let json = read_json(response).await;
+        assert_eq!(json["monitors"].as_array().unwrap().len(), 1);
+        assert_eq!(json["monitors"][0]["id"], production.id.to_string());
+
+        let response = send(
+            &app,
+            admin_request("GET", "/api/monitors?status=unknown", None),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        let response = send(
+            &app,
+            admin_request("GET", "/api/monitors?q=no-such-monitor", None),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(read_json(response).await["monitors"]
+            .as_array()
+            .unwrap()
+            .is_empty());
     }
 }

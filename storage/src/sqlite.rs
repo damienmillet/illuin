@@ -5,6 +5,8 @@
 
 mod aggregates;
 mod maintenance;
+#[cfg(test)]
+mod monitor_filters;
 mod status_pages;
 mod status_timeline;
 
