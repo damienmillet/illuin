@@ -172,6 +172,13 @@ WHERE id = (
 AND NOT EXISTS (SELECT 1 FROM users WHERE role = 'owner');
 "#;
 
+pub const MIGRATION_9: &str = r#"
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"#;
+
 /// All migrations in order.
 pub const MIGRATIONS: &[&str] = &[
     MIGRATION_1,
@@ -182,4 +189,5 @@ pub const MIGRATIONS: &[&str] = &[
     MIGRATION_6,
     MIGRATION_7,
     MIGRATION_8,
+    MIGRATION_9,
 ];

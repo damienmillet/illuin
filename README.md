@@ -670,6 +670,28 @@ export ILLUIN_MCP_ALLOWED_ORIGINS="https://agent.example.com"
 
 The MCP endpoint uses the same server and port as the REST API and dashboard; no additional process or port is required.
 
+## JSON backup and restore
+
+`illuin backup export` writes a versioned, secret-free JSON snapshot of the supported SQLite state. `illuin backup restore` validates the complete file and restores it into an empty database in one SQLite transaction. The target is never overwritten: any application row in the target causes the restore to fail before insertion. Malformed JSON, unknown fields, invalid records or references, and unsupported `format_version` values are rejected; the CLI parses and validates the input before creating or migrating the target.
+
+```bash
+# Export an existing database (the export command does not create a missing DB)
+illuin backup export --config /etc/illuin/illuin.toml \
+  --database /var/lib/illuin/illuin.db --output /safe/illuin-backup.json
+
+# Restore into a new, empty database path
+illuin backup restore --config /etc/illuin/illuin.toml \
+  --database /var/lib/illuin/restored.db --input /safe/illuin-backup.json
+```
+
+Format version `1` contains `settings`, `monitors`, `maintenance_windows`, `maintenance_states`, `status_pages`, `incidents`, `checks`, and `aggregates`. Monitor IDs, check IDs, incident/page/window IDs, timestamps, states, groups, tags, page associations and display order, maintenance settings, check timings, and hourly aggregates are preserved. Monitor intervals, timeouts, retries, enabled state, and other non-secret monitor settings are included. The `settings` object carries non-secret runtime values for retention days, reminder interval, server host, and server port; restored values are stored in `app_settings` and applied at startup, while explicit CLI flags and environment variables retain priority. Groups are represented by the existing monitor/maintenance group fields; there is no separate group table.
+
+The format deliberately excludes users, sessions, password hashes, API tokens, push tokens, notification credentials, and notification-delivery history. Raw check errors, `CheckDetails.extra`, and incident messages are also omitted because they can contain URLs or credentials. HTTP basic-auth fields and all headers are omitted. HTTP URLs are exported without userinfo, query strings, or fragments; restore rejects credential-bearing URLs rather than silently accepting them. Consequently, this is a portable non-secret backup, not a byte-for-byte SQLite copy or a secret/session portability mechanism.
+
+The TOML file is not rewritten. Database paths, admin tokens, and notification-channel definitions are not portable; notification channels and their credentials must be copied or reconfigured separately. Non-secret runtime settings present in the TOML are included in `settings` when they are not already stored in `app_settings`. After restoring, reconfigure required HTTP credentials/headers and notification secrets, create the first owner with `illuin user add`, rotate push tokens and create new scoped API tokens as needed, then restart and run `illuin doctor` and `illuin check`. A restored database has no users and therefore starts in setup mode until an owner is created; do not expose it publicly before completing this step.
+
+For operational disaster recovery, also keep a stopped-service SQLite file copy. For a portable verification round trip, export the restored database again and compare the two JSON documents; supported IDs, timestamps, associations, checks, and aggregates should match. Automatic cloud uploads, scheduled backups, non-empty-target overwrites, and Uptime Kuma import are out of scope.
+
 ## Environment diagnostics
 
 `illuin doctor` runs read-only probes for common environment and deployment failures. It never runs migrations, never creates or rewrites the database, never sends notifications, and never rewrites the configuration. Each diagnostic reports `pass`, `fail`, or `skip` with an actionable message; the exit code is `0` when no required check fails, `1` when any check fails, and `2` for invalid invocation. `--json` emits a `checks` array with `name`, `status`, and `message`. Sensitive environment values, configuration secrets, and URL credentials are redacted from all output.
@@ -697,6 +719,8 @@ Illuin ships as a single binary with built-in subcommands:
 ```bash
 illuin              # Start the server (default)
 illuin serve        # Start the server (explicit)
+illuin backup export  # Export non-secret state to versioned JSON
+illuin backup restore # Restore JSON into an empty database
 illuin check        # Run selected monitors once (CI-friendly exit codes)
 illuin doctor       # Diagnose environment and deployment issues
 illuin install      # Install as a systemd service (Linux, requires root)

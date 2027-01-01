@@ -1,3 +1,4 @@
+pub mod backup;
 pub mod check;
 pub mod doctor;
 pub mod install;
@@ -19,6 +20,8 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Commands {
+    /// Export or restore non-secret persistent state
+    Backup(backup::BackupArgs),
     /// Run selected monitors once and exit with a CI-friendly status
     Check(check::CheckArgs),
     /// Diagnose environment and deployment issues without changing state

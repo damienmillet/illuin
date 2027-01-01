@@ -34,10 +34,10 @@ use uuid::Uuid;
 /// database operations, ensuring serialized writes.
 #[derive(Clone)]
 pub struct SqliteStorage {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
-fn serde_err<E: std::error::Error + Send + Sync + 'static>(e: E) -> rusqlite::Error {
+pub(crate) fn serde_err<E: std::error::Error + Send + Sync + 'static>(e: E) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
 }
 
@@ -1019,7 +1019,7 @@ fn row_to_check_result(row: &rusqlite::Row) -> rusqlite::Result<CheckResult> {
     })
 }
 
-fn parse_stored_timestamp(value: &str) -> Result<jiff::Timestamp, jiff::Error> {
+pub(crate) fn parse_stored_timestamp(value: &str) -> Result<jiff::Timestamp, jiff::Error> {
     value
         .parse()
         .or_else(|_| format!("{}Z", value.replace(' ', "T")).parse())
