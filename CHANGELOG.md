@@ -5,6 +5,57 @@ All notable changes to Illuin will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.9](https://github.com/damienmillet/illuin/compare/v0.1.8...v0.1.9) (2027-01-01)
+
+
+### Features
+
+* add 90-bar status page timeline ([#102](https://github.com/damienmillet/illuin/issues/102)) ([#128](https://github.com/damienmillet/illuin/issues/128)) ([0fd4434](https://github.com/damienmillet/illuin/commit/0fd44348e77a8dc0c883adef18a923645fb36310))
+* add dashboard latency charts ([#106](https://github.com/damienmillet/illuin/issues/106)) ([#132](https://github.com/damienmillet/illuin/issues/132)) ([b4453d2](https://github.com/damienmillet/illuin/commit/b4453d2f5cbf8dfd57bf0296d50830637c2a2456))
+* add dashboard monitor filters ([#105](https://github.com/damienmillet/illuin/issues/105)) ([#131](https://github.com/damienmillet/illuin/issues/131)) ([2ba7457](https://github.com/damienmillet/illuin/commit/2ba74571db11f10b153cce5d4bcbd965cb5116e2))
+* add dashboard user accounts with login page and sessions ([#88](https://github.com/damienmillet/illuin/issues/88)) ([0f564a6](https://github.com/damienmillet/illuin/commit/0f564a6c4c9215dd37b3450812299b5f640f7d02))
+* add DNS record monitors ([#90](https://github.com/damienmillet/illuin/issues/90)) ([#116](https://github.com/damienmillet/illuin/issues/116)) ([adab3fd](https://github.com/damienmillet/illuin/commit/adab3fd2154a5a5c81f8415d95017b474613b8cf))
+* add doctor command ([#110](https://github.com/damienmillet/illuin/issues/110)) ([#135](https://github.com/damienmillet/illuin/issues/135)) ([e771084](https://github.com/damienmillet/illuin/commit/e77108446f5def9fbf2b45909b87cf20235e5b38))
+* add ICMP jitter tolerance ([#139](https://github.com/damienmillet/illuin/issues/139)) ([#147](https://github.com/damienmillet/illuin/issues/147)) ([dba99e0](https://github.com/damienmillet/illuin/commit/dba99e03cd3d3b3dcd09075e91c5d2d0f92564fe))
+* add JSON backup and restore ([#112](https://github.com/damienmillet/illuin/issues/112)) ([#137](https://github.com/damienmillet/illuin/issues/137)) ([7111801](https://github.com/damienmillet/illuin/commit/7111801aac79bd80521071b1bc2848b410f2da0a))
+* add one-shot CLI check ([#109](https://github.com/damienmillet/illuin/issues/109)) ([#134](https://github.com/damienmillet/illuin/issues/134)) ([ce0f4ec](https://github.com/damienmillet/illuin/commit/ce0f4ec00b35ee436ac8d42086aeee70d50ca3a9))
+* add owner admin and viewer roles ([#111](https://github.com/damienmillet/illuin/issues/111)) ([#136](https://github.com/damienmillet/illuin/issues/136)) ([dea7b0f](https://github.com/damienmillet/illuin/commit/dea7b0f0ba0ba294d9d536c8ea6dea63d7a2af5e))
+* add p50/p95 latency summaries ([#93](https://github.com/damienmillet/illuin/issues/93)) ([#119](https://github.com/damienmillet/illuin/issues/119)) ([3bc2eef](https://github.com/damienmillet/illuin/commit/3bc2eef9cac77b7877985777c87dfc2ce1fd0707))
+* add prolonged-down reminders ([#97](https://github.com/damienmillet/illuin/issues/97)) ([#123](https://github.com/damienmillet/illuin/issues/123)) ([521c1fc](https://github.com/damienmillet/illuin/commit/521c1fc16a115baf7d37249d724be8eba17453df))
+* add public status page themes ([#103](https://github.com/damienmillet/illuin/issues/103)) ([#129](https://github.com/damienmillet/illuin/issues/129)) ([b144a4f](https://github.com/damienmillet/illuin/commit/b144a4f927eb78502963ae60283e0ad37d8d0cc5))
+* add public status pages and editing UI ([#101](https://github.com/damienmillet/illuin/issues/101)) ([#127](https://github.com/damienmillet/illuin/issues/127)) ([1e31b24](https://github.com/damienmillet/illuin/commit/1e31b24a4d43cefadb76c1de9c6fbcc07e2dd78e))
+* add public SVG badges and JSON metrics ([#104](https://github.com/damienmillet/illuin/issues/104)) ([#130](https://github.com/damienmillet/illuin/issues/130)) ([c810e66](https://github.com/damienmillet/illuin/commit/c810e66378db49b9a48b3d94c2193da4a04b6caf))
+* add push heartbeat monitors ([#114](https://github.com/damienmillet/illuin/issues/114)) ([aa8b9f5](https://github.com/damienmillet/illuin/commit/aa8b9f53094333426846cc30c3c1b6ec950678b9))
+* add scoped API tokens ([#108](https://github.com/damienmillet/illuin/issues/108)) ([#133](https://github.com/damienmillet/illuin/issues/133)) ([2fa72c9](https://github.com/damienmillet/illuin/commit/2fa72c95655a0b3e1ec07096817ee1451f978057))
+* add SMTP email notifications ([#98](https://github.com/damienmillet/illuin/issues/98)) ([#124](https://github.com/damienmillet/illuin/issues/124)) ([78c7aa3](https://github.com/damienmillet/illuin/commit/78c7aa370d09ff708a61db714031936d53b8a6c0))
+* add Telegram notifications ([#99](https://github.com/damienmillet/illuin/issues/99)) ([#125](https://github.com/damienmillet/illuin/issues/125)) ([65eca59](https://github.com/damienmillet/illuin/commit/65eca592123e9eff5703cf9741c9c12683e936b8))
+* add timezone-aware maintenance windows ([#95](https://github.com/damienmillet/illuin/issues/95)) ([#121](https://github.com/damienmillet/illuin/issues/121)) ([150d009](https://github.com/damienmillet/illuin/commit/150d0098c879724ec6be017d4a8c77661428a8c4))
+* add TLS certificate expiration monitors ([#91](https://github.com/damienmillet/illuin/issues/91)) ([#117](https://github.com/damienmillet/illuin/issues/117)) ([8a9cabe](https://github.com/damienmillet/illuin/commit/8a9cabe47e239956899a9e0dab13f7e3afd40b7a))
+* complete monitor dashboard actions ([#141](https://github.com/damienmillet/illuin/issues/141)) ([#149](https://github.com/damienmillet/illuin/issues/149)) ([a26aef6](https://github.com/damienmillet/illuin/commit/a26aef6130dea608007f11428d215f0b22c1006d))
+* embed English dashboard translations ([#143](https://github.com/damienmillet/illuin/issues/143)) ([#151](https://github.com/damienmillet/illuin/issues/151)) ([d84851b](https://github.com/damienmillet/illuin/commit/d84851b7a2960ffc12aefad255ea4558323cf88b))
+* embed live dashboard refresh ([#142](https://github.com/damienmillet/illuin/issues/142)) ([#150](https://github.com/damienmillet/illuin/issues/150)) ([54ac8f5](https://github.com/damienmillet/illuin/commit/54ac8f5536f1e2dd2013645078088b17a573cf49))
+* enforce retention with hourly aggregates ([#94](https://github.com/damienmillet/illuin/issues/94)) ([#120](https://github.com/damienmillet/illuin/issues/120)) ([5b410b1](https://github.com/damienmillet/illuin/commit/5b410b138efcda9745a0ff25398c182742622954))
+* expose incident acknowledgement ([#96](https://github.com/damienmillet/illuin/issues/96)) ([#122](https://github.com/damienmillet/illuin/issues/122)) ([07480b6](https://github.com/damienmillet/illuin/commit/07480b6d16b10b5b7530f29a7ad6034f3588adca))
+* expose notification chain tests ([#100](https://github.com/damienmillet/illuin/issues/100)) ([#126](https://github.com/damienmillet/illuin/issues/126)) ([d82a43e](https://github.com/damienmillet/illuin/commit/d82a43ee9e1b7d967e89526a650d093442feb27c))
+* populate detailed HTTP check timings ([#92](https://github.com/damienmillet/illuin/issues/92)) ([#118](https://github.com/damienmillet/illuin/issues/118)) ([d15b9fe](https://github.com/damienmillet/illuin/commit/d15b9fe4d1a3270d59f768e76768635317d7e1d6))
+
+
+### Bug Fixes
+
+* report line numbers for TOML validation errors ([#140](https://github.com/damienmillet/illuin/issues/140)) ([#148](https://github.com/damienmillet/illuin/issues/148)) ([c78ed2c](https://github.com/damienmillet/illuin/commit/c78ed2cc08bde79d5ae2a5898f765e9e5d39df66))
+
+
+### Documentation
+
+* add README badges and screenshots ([#145](https://github.com/damienmillet/illuin/issues/145)) ([#153](https://github.com/damienmillet/illuin/issues/153)) ([29e5516](https://github.com/damienmillet/illuin/commit/29e5516112a987987ed0c24419cf069d4fa7b1ed))
+* link public milestones in roadmap ([#145](https://github.com/damienmillet/illuin/issues/145)) ([#154](https://github.com/damienmillet/illuin/issues/154)) ([f3f587b](https://github.com/damienmillet/illuin/commit/f3f587b32e253acc6e4993a3b14e3e6d6dfb71a4))
+* publish M1 user documentation site ([#113](https://github.com/damienmillet/illuin/issues/113)) ([#138](https://github.com/damienmillet/illuin/issues/138)) ([4c29b25](https://github.com/damienmillet/illuin/commit/4c29b25430cea9e84cecb85c05b1c46bf3bbe5a2))
+
+
+### CI/CD
+
+* add Windows x86_64 release binary ([#144](https://github.com/damienmillet/illuin/issues/144)) ([#152](https://github.com/damienmillet/illuin/issues/152)) ([f018fca](https://github.com/damienmillet/illuin/commit/f018fca333896cad4b40e3880dc10dc9ede835df))
+
 ## [0.1.8](https://github.com/damienmillet/illuin/compare/v0.1.7...v0.1.8) (2026-12-31)
 
 
