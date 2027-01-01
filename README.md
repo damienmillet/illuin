@@ -230,6 +230,12 @@ timezone = "Europe/Paris"
 | `ILLUIN_SECURE_COOKIES` | Set the `Secure` attribute on the session cookie (`1`/`true`) — enable behind an HTTPS reverse proxy | `false` |
 | `RUST_LOG` | Log level | `info` |
 
+## Dashboard monitor management
+
+Owners and admins can create, edit, delete, pause, resume, and run monitors from the server-rendered dashboard; viewers remain read-only. Every action has an equivalent documented REST endpoint under `/api/monitors`. The monitor type is fixed during editing, so create a new monitor to change types.
+
+Credential fields are never populated on edit. Leave them blank to preserve existing values, or use the explicit clear checkboxes to remove basic auth or headers. Sensitive URLs are never displayed. Push tokens are shown only once immediately after creation.
+
 ## Dashboard Authentication
 
 The dashboard uses user accounts with cookie-based sessions. Roles are enforced server-side on both dashboard and REST routes; hiding a button is never the security control.

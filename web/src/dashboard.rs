@@ -1,12 +1,16 @@
 //! Server-rendered dashboard.
 
 use crate::auth::{escape_html, AuthContext};
+use crate::monitor_dashboard::{
+    confirm_delete_monitor, create_monitor, delete_monitor, edit_monitor, new_monitor,
+    pause_monitor, resume_monitor, run_monitor_check, update_monitor,
+};
 use crate::AppState;
 use axum::{
     extract::{Query, State},
     http::StatusCode,
     response::Html,
-    routing::get,
+    routing::{get, post},
     Extension, Router,
 };
 use illuin_core::{Monitor, MonitorFilter, MonitorState, MonitorStatusFilter};
@@ -17,7 +21,19 @@ use std::collections::{BTreeMap, BTreeSet};
 pub fn routes(state: AppState) -> Router {
     Router::new()
         .route("/", get(index))
-        .route("/monitors", get(monitors_page))
+        .route("/monitors", get(monitors_page).post(create_monitor))
+        .route("/monitors/new", get(new_monitor))
+        .route(
+            "/monitors/{id}/edit",
+            get(edit_monitor).post(update_monitor),
+        )
+        .route(
+            "/monitors/{id}/delete",
+            get(confirm_delete_monitor).post(delete_monitor),
+        )
+        .route("/monitors/{id}/pause", post(pause_monitor))
+        .route("/monitors/{id}/resume", post(resume_monitor))
+        .route("/monitors/{id}/check", post(run_monitor_check))
         .with_state(state)
 }
 
@@ -116,7 +132,7 @@ fn status(monitor: &Monitor, state: MonitorState) -> (&'static str, &'static str
     }
 }
 
-fn render_groups(cards: &[(Monitor, MonitorState)]) -> String {
+fn render_groups(cards: &[(Monitor, MonitorState)], can_write: bool) -> String {
     if cards.is_empty() {
         return r#"<p class="empty-results" role="status">No monitors match these filters. <a href="/">Clear filters</a>.</p>"#.to_string();
     }
@@ -145,6 +161,14 @@ fn render_groups(cards: &[(Monitor, MonitorState)]) -> String {
                         .map(String::as_str)
                         .collect::<Vec<_>>()
                         .join(", ");
+                    let actions = if can_write {
+                        format!(
+                            "<div class=\"monitor-actions\"><a href=\"/monitors/{0}/edit\">Edit</a><form method=\"post\" action=\"/monitors/{0}/pause\"><button type=\"submit\">Pause</button></form><form method=\"post\" action=\"/monitors/{0}/resume\"><button type=\"submit\">Resume</button></form><form method=\"post\" action=\"/monitors/{0}/check\"><button type=\"submit\">Run now</button></form><a href=\"/monitors/{0}/delete\">Delete</a></div>",
+                            monitor.id
+                        )
+                    } else {
+                        String::new()
+                    };
                     format!(
                         r#"<article class="monitor-card {class}">
   <div class="monitor-name">{}</div>
@@ -152,11 +176,13 @@ fn render_groups(cards: &[(Monitor, MonitorState)]) -> String {
   <div class="monitor-tags">{}</div>
   <span class="status-badge {class}">{text}</span>
   <a href="/monitors/{}/latency">Latency chart</a>
+  {}
 </article>"#,
                         escape_html(&monitor.name),
                         monitor.monitor_type,
                         escape_html(&tags),
                         monitor.id,
+                        actions,
                     )
                 })
                 .collect::<Vec<_>>()
@@ -220,6 +246,11 @@ fn render_page(
         .collect::<Vec<_>>()
         .join("");
     let q = escape_html(query.q.as_deref().unwrap_or(""));
+    let create_link = if ctx.can_write() {
+        "<p><a href=\"/monitors/new\">Create monitor</a></p>"
+    } else {
+        ""
+    };
     format!(
         r#"<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -239,7 +270,7 @@ a {{ color:#2563eb; }} .auth-bar {{ display:flex; justify-content:flex-end; gap:
 .status-badge.up {{ background:#dcfce7; color:#166534; }} .status-badge.down {{ background:#fee2e2; color:#991b1b; }} .status-badge.degraded,.status-badge.maintenance {{ background:#fef3c7; color:#92400e; }}
 .empty-results {{ padding:24px; border:1px dashed #888; }}
 @media(max-width:800px) {{ .filters {{ grid-template-columns:1fr; }} }} @media(prefers-color-scheme:dark) {{ .monitor-card,.filters {{ border-color:#333; }} }}
-</style></head><body><h1>Illuin</h1><p>Self-hosted uptime monitor</p>{}
+</style></head><body><h1>Illuin</h1><p>Self-hosted uptime monitor</p>{}{}
 <p><a href="/dashboard/status-pages">Manage status pages</a></p>
 <form class="filters" method="get" action="/">
 <label>Search name, group, or tags<input type="search" name="q" value="{}"></label>
@@ -250,11 +281,12 @@ a {{ color:#2563eb; }} .auth-bar {{ display:flex; justify-content:flex-end; gap:
 {}
 </body></html>"#,
         auth_bar(ctx),
+        create_link,
         q,
         ungrouped_selected,
         group_options,
         status_options,
-        render_groups(cards),
+        render_groups(cards, ctx.can_write()),
     )
 }
 
@@ -311,14 +343,14 @@ mod tests {
 
         let mut paused = monitor;
         paused.enabled = false;
-        let html = render_groups(&[(paused, MonitorState::Up)]);
+        let html = render_groups(&[(paused, MonitorState::Up)], false);
         assert!(html.contains("Paused"));
         assert!(html.contains("monitor-card paused"));
     }
 
     #[test]
     fn empty_results_are_accessible() {
-        let html = render_groups(&[]);
+        let html = render_groups(&[], false);
         assert!(html.contains("role=\"status\""));
         assert!(html.contains("No monitors match these filters"));
         assert!(html.contains("Clear filters"));

@@ -48,7 +48,7 @@ pub fn api_permission(method: &Method, path: &str) -> Permission {
 pub fn dashboard_permission(method: &Method, path: &str) -> Permission {
     if path == "/dashboard/users" || path.starts_with("/dashboard/users/") {
         Permission::ManageUsers
-    } else if path.ends_with("/edit") || path.ends_with("/delete") {
+    } else if path == "/monitors/new" || path.ends_with("/edit") || path.ends_with("/delete") {
         Permission::Write
     } else if is_read_only(method) {
         Permission::Read
@@ -95,6 +95,10 @@ mod tests {
         assert_eq!(
             dashboard_permission(&Method::GET, "/dashboard/users/example/role"),
             Permission::ManageUsers
+        );
+        assert_eq!(
+            dashboard_permission(&Method::GET, "/monitors/new"),
+            Permission::Write
         );
         assert_eq!(
             api_permission(&Method::POST, "/api/monitors"),
