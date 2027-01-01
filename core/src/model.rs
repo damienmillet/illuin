@@ -629,26 +629,69 @@ pub fn is_supported_latency_period(period_hours: u32) -> bool {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LatencyPhaseSummary {
+    pub sample_count: u64,
+    pub p50_ms: u64,
+    pub p95_ms: u64,
+}
+
+impl LatencyPhaseSummary {
+    fn from_latencies(mut latencies: Vec<u64>) -> Option<Self> {
+        if latencies.is_empty() {
+            return None;
+        }
+        latencies.sort_unstable();
+        Some(Self {
+            sample_count: latencies.len() as u64,
+            p50_ms: nearest_rank(&latencies, 50)?,
+            p95_ms: nearest_rank(&latencies, 95)?,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LatencySummary {
     pub monitor_id: Uuid,
     pub period_hours: u32,
     pub sample_count: u64,
     pub p50_ms: Option<u64>,
     pub p95_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns: Option<LatencyPhaseSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect: Option<LatencyPhaseSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls: Option<LatencyPhaseSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttfb: Option<LatencyPhaseSummary>,
 }
 
 impl LatencySummary {
-    pub fn from_latencies(monitor_id: Uuid, period_hours: u32, mut latencies: Vec<u64>) -> Self {
+    pub fn from_latencies(monitor_id: Uuid, period_hours: u32, latencies: Vec<u64>) -> Self {
+        Self::from_samples(monitor_id, period_hours, latencies, Default::default())
+    }
+
+    pub fn from_samples(
+        monitor_id: Uuid,
+        period_hours: u32,
+        mut latencies: Vec<u64>,
+        phases: [Vec<u64>; 4],
+    ) -> Self {
         latencies.sort_unstable();
         let sample_count = latencies.len() as u64;
         let p50_ms = nearest_rank(&latencies, 50);
         let p95_ms = nearest_rank(&latencies, 95);
+        let [dns, connect, tls, ttfb] = phases;
         Self {
             monitor_id,
             period_hours,
             sample_count,
             p50_ms,
             p95_ms,
+            dns: LatencyPhaseSummary::from_latencies(dns),
+            connect: LatencyPhaseSummary::from_latencies(connect),
+            tls: LatencyPhaseSummary::from_latencies(tls),
+            ttfb: LatencyPhaseSummary::from_latencies(ttfb),
         }
     }
 }

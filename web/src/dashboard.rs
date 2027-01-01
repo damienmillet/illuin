@@ -141,10 +141,12 @@ fn render_groups(cards: &[(Monitor, MonitorState)]) -> String {
   <div class="monitor-type">{:?}</div>
   <div class="monitor-tags">{}</div>
   <span class="status-badge {class}">{text}</span>
+  <a href="/monitors/{}/latency">Latency chart</a>
 </article>"#,
                         escape_html(&monitor.name),
                         monitor.monitor_type,
                         escape_html(&tags),
+                        monitor.id,
                     )
                 })
                 .collect::<Vec<_>>()

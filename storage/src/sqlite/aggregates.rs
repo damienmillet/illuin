@@ -1,5 +1,5 @@
 use super::{serde_err, SqliteStorage};
-use illuin_core::{HourlyAggregate, LatencySummary, RetentionReport, UptimeSummary};
+use illuin_core::{CheckDetails, HourlyAggregate, LatencySummary, RetentionReport, UptimeSummary};
 use jiff::{RoundMode, Timestamp, TimestampRound, Unit};
 use rusqlite::Connection;
 use std::collections::HashMap;
@@ -241,15 +241,20 @@ impl SqliteStorage {
             .conn
             .call(move |conn| {
                 let mut samples: HashMap<Timestamp, Vec<u64>> = HashMap::new();
+                let mut phases: [Vec<u64>; 4] = Default::default();
                 {
                     let mut stmt = conn.prepare(
-                        "SELECT timestamp, latency_ms FROM checks WHERE monitor_id = ?1 AND success = 1",
+                        "SELECT timestamp, latency_ms, details_json FROM checks WHERE monitor_id = ?1 AND success = 1",
                     )?;
                     let rows = stmt.query_map(rusqlite::params![monitor_id.to_string()], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
                     })?;
                     for row in rows {
-                        let (timestamp, latency_ms) = row?;
+                        let (timestamp, latency_ms, details_json) = row?;
                         let timestamp = timestamp.parse::<Timestamp>().map_err(serde_err)?;
                         if timestamp < start || timestamp >= end {
                             continue;
@@ -259,6 +264,21 @@ impl SqliteStorage {
                             .entry(hour_start)
                             .or_default()
                             .push(latency_ms.max(0) as u64);
+                        let details: CheckDetails =
+                            serde_json::from_str(&details_json).map_err(serde_err)?;
+                        for (index, value) in [
+                            details.dns_ms,
+                            details.connect_ms,
+                            details.tls_ms,
+                            details.ttfb_ms,
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            if let Some(value) = value {
+                                phases[index].push(value);
+                            }
+                        }
                     }
                 }
                 for aggregate in fetch_hourly_aggregates(conn, monitor_id)? {
@@ -271,10 +291,11 @@ impl SqliteStorage {
                     }
                 }
                 let latencies = samples.into_values().flatten().collect();
-                Ok(LatencySummary::from_latencies(
+                Ok(LatencySummary::from_samples(
                     monitor_id,
                     period_hours,
                     latencies,
+                    phases,
                 ))
             })
             .await?;
