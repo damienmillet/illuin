@@ -32,6 +32,9 @@ jobs:
           - target: aarch64-unknown-linux-musl
             os: ubuntu-latest
             asset_name: illuin-aarch64-unknown-linux-musl
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            asset_name: illuin-x86_64-pc-windows-msvc.exe
     steps:
       - uses: actions/checkout@v4
         with:
@@ -60,13 +63,31 @@ jobs:
         run: cargo build --release --target ${{ matrix.target }} -p illuin
 
       - name: Verify binary
+        if: "!contains(matrix.target, 'windows-msvc')"
         run: |
           file target/${{ matrix.target }}/release/illuin
           ldd target/${{ matrix.target }}/release/illuin 2>&1 || true
 
+      - name: Verify binary (Windows)
+        if: contains(matrix.target, 'windows-msvc')
+        shell: pwsh
+        run: |
+          $binary = "target/${{ matrix.target }}/release/illuin.exe"
+          if (-not (Test-Path -LiteralPath $binary)) {
+            throw "Windows binary not found: $binary"
+          }
+          Get-Item -LiteralPath $binary | Select-Object FullName, Length
+
       - name: Rename binary
+        if: "!contains(matrix.target, 'windows-msvc')"
         run: |
           cp target/${{ matrix.target }}/release/illuin target/${{ matrix.target }}/release/${{ matrix.asset_name }}
+
+      - name: Rename binary (Windows)
+        if: contains(matrix.target, 'windows-msvc')
+        shell: pwsh
+        run: |
+          Copy-Item -LiteralPath "target/${{ matrix.target }}/release/illuin.exe" -Destination "target/${{ matrix.target }}/release/${{ matrix.asset_name }}"
 
       - name: Upload release asset
         uses: softprops/action-gh-release@v2
