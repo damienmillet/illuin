@@ -1,4 +1,5 @@
 pub mod check;
+pub mod doctor;
 pub mod install;
 pub mod serve;
 pub mod uninstall;
@@ -20,6 +21,8 @@ pub struct Cli {
 pub enum Commands {
     /// Run selected monitors once and exit with a CI-friendly status
     Check(check::CheckArgs),
+    /// Diagnose environment and deployment issues without changing state
+    Doctor(doctor::DoctorArgs),
     /// Start the Illuin server (default)
     Serve(serve::ServeArgs),
     /// Install Illuin as a systemd service (Linux only)
