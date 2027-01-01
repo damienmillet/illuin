@@ -1,0 +1,16 @@
+[
+  {"slug": "index", "title": "Overview", "file": "index.html"},
+  {"slug": "installation", "title": "Installation", "file": "installation.html"},
+  {"slug": "configuration", "title": "Configuration", "file": "configuration.html"},
+  {"slug": "monitors", "title": "Monitors", "file": "monitors.html"},
+  {"slug": "incidents", "title": "Incidents and retention", "file": "incidents.html"},
+  {"slug": "maintenance", "title": "Maintenance", "file": "maintenance.html"},
+  {"slug": "notifications", "title": "Notifications", "file": "notifications.html"},
+  {"slug": "status-pages", "title": "Status pages and latency", "file": "status-pages.html"},
+  {"slug": "roles", "title": "Roles and sessions", "file": "roles.html"},
+  {"slug": "api", "title": "REST API and scopes", "file": "api.html"},
+  {"slug": "mcp", "title": "MCP", "file": "mcp.html"},
+  {"slug": "backup-restore", "title": "Backup and restore", "file": "backup-restore.html"},
+  {"slug": "cli", "title": "CLI reference", "file": "cli.html"},
+  {"slug": "security", "title": "Security", "file": "security.html"}
+]

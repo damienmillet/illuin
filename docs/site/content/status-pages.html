@@ -1,0 +1,18 @@
+<h1>Status pages and latency</h1>
+<h2 id="pages">Dashboard and public pages</h2>
+<p>Manage curated pages at <code>/dashboard/status-pages</code>. Viewers have read-only access; admin and owner roles can create, edit, publish, and delete. A published page is anonymously readable at <code>GET /status/{slug}</code>. Drafts and unknown slugs return <code>404</code>.</p>
+<p>Slugs contain 1–64 lowercase letters, digits, or interior hyphens and must be unique. Each page has an ordered monitor selection. Page creation/update replaces details and associations atomically; duplicate or unknown monitor associations are rejected.</p>
+<p>Public HTML is limited to page details, monitor names, current states, uptime, and timelines. Monitor URLs, headers, credentials, tokens, tags, groups, check errors, and incident messages are not included. User-controlled HTML is escaped.</p>
+<h2 id="timeline">Timeline and uptime</h2>
+<p>Every page contains exactly 90 chronological 16-minute UTC buckets covering 24 hours. Buckets are <code>up</code>, <code>down</code>, or <code>no-data</code>. Failed checks, overlapping incidents, and eligible aggregates provide down evidence; no-data is not healthy. An accessible text alternative lists every bucket boundary and state.</p>
+<p>Public uptime is bucket-weighted: <code>100 × up / (up + down)</code>, excluding no-data and rounded to two decimals. If no bucket is classified, the page displays no data rather than 100%.</p>
+<h2 id="themes">Themes</h2>
+<p>Pages offer <code>auto</code>, <code>light</code>, <code>dark</code>, and <code>oled</code>. The anonymous theme form stores the non-sensitive <code>illuin_status_theme</code> cookie for one year. OLED uses true black; text alternatives and visible focus indicators remain available.</p>
+<h2 id="badges">Badges and JSON metrics</h2>
+<ul>
+  <li><code>GET /badge/{id}.svg</code> returns an accessible SVG with visible state and uptime text.</li>
+  <li><code>GET /metrics/{id}.json</code> returns only ID, name, state, and 24h/7d/30d/90d uptime values.</li>
+</ul>
+<p>A monitor is public only while a published page includes it. Unknown, malformed, draft-only, and newly private IDs return <code>404</code>. Success uses <code>Cache-Control: public, max-age=30, stale-while-revalidate=60</code>; errors use <code>no-store</code>. Zero-check uptime is <code>null</code>.</p>
+<h2 id="latency">Latency charts</h2>
+<p>The dashboard chart is <code>/monitors/{id}/latency</code>; REST uses <code>GET /api/monitors/{id}/latency?period_hours=&lt;period&gt;</code>. Supported periods are 24, 168, 720, and 2160 hours. Embedded SVG and table representations expose total latency and available DNS/connect/TLS/TTFB phases without inventing missing values.</p>

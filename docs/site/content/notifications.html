@@ -1,0 +1,19 @@
+<h1>Notifications</h1>
+<p>Illuin supports generic webhooks, Discord, Slack, ntfy, SMTP email, and Telegram. Configure channels in TOML and keep their credentials in protected environment variables or a secret manager.</p>
+<h2 id="channels">Channels and credentials</h2>
+<table>
+<thead><tr><th>Channel</th><th>Configuration guidance</th></tr></thead>
+<tbody>
+<tr><td>Webhook, Discord, Slack, ntfy</td><td>URLs can contain provider credentials. Use non-secret example URLs only in documentation and protect real values as secrets.</td></tr>
+<tr><td>SMTP</td><td>Host, port, sender, recipients, TLS mode <code>none</code>, <code>starttls</code>, or <code>tls</code>, plus username/password environment-variable names. Both credential variables must be present together when used.</td></tr>
+<tr><td>Telegram</td><td>Chat ID and a bot-token environment-variable name. The token must be non-empty and contain no whitespace.</td></tr>
+</tbody>
+</table>
+<p>Default credential variable names include <code>ILLUIN_SMTP_USERNAME</code>, <code>ILLUIN_SMTP_PASSWORD</code>, and <code>ILLUIN_TELEGRAM_BOT_TOKEN</code>. These are names, not values; never write the actual values into documentation or source control.</p>
+<h2 id="delivery">Initial, reminder, and recovery delivery</h2>
+<p>Initial incidents, reminders, and recoveries use persistent delivery records. A failed channel does not block other channels, check persistence, or incident transitions. Attempts are retried on the configured reminder interval, and a channel cannot send reminders before its initial delivery succeeds.</p>
+<p>Successful attempt timestamps and counts survive restart, preventing routine duplicate initial/reminder/recovery delivery. External HTTP acceptance and SQLite cannot be committed atomically: a crash after provider acceptance but before the local commit can still cause a retry. This is not distributed exactly-once delivery.</p>
+<p>Maintenance suppresses notification reconciliation until the monitor leaves maintenance.</p>
+<h2 id="test">Test a channel</h2>
+<p>Operational admin/owner credentials and write-scoped API tokens can call <code>POST /api/notifications/test</code>, optionally with <code>?channel=&lt;key&gt;</code>. Unknown channels return not found. Responses isolate channel failures and redact URLs, credentials, tokens, and provider details.</p>
+<p>See <a href="security.html">Security</a> for credential handling and <a href="api.html">REST API and scopes</a> for authorization.</p>

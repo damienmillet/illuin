@@ -1,0 +1,24 @@
+<h1>Monitors</h1>
+<p>Every monitor has a name, interval, timeout, retry threshold, enabled flag, optional group, and tags. Intervals are 1–86400 seconds, retries are at least 1, and non-push timeouts are at least 1 second and cannot exceed the interval.</p>
+<table>
+<thead><tr><th>Type</th><th>Behavior and important fields</th></tr></thead>
+<tbody>
+<tr><td>HTTP/HTTPS</td><td>URL, expected status, keyword or inverted keyword, JSON path/expected value, redirect policy, optional basic auth and headers. DNS, connect, TLS, and TTFB timings are collected.</td></tr>
+<tr><td>TCP</td><td>Host, port, optional expected banner, and read timeout.</td></tr>
+<tr><td>ICMP</td><td>Host, packet count, and loss-tolerance percentage. Requires a working system <code>ping</code> and suitable privileges.</td></tr>
+<tr><td>TLS</td><td>Host, port, and warning days. Certificate chain/hostname validation fails checks; expiration can produce a degraded result before expiry.</td></tr>
+<tr><td>DNS</td><td>Host, A/AAAA/CNAME/TXT record type, optional expected value, and optional IP:port resolver.</td></tr>
+<tr><td>Push</td><td>Grace period for inbound heartbeats. Missed heartbeats create incidents; each monitor has a dedicated rotatable push token.</td></tr>
+</tbody>
+</table>
+<h2 id="http">HTTP assertions and credentials</h2>
+<p>Keyword and JSON assertions are evaluated in addition to the expected HTTP status. Basic-auth passwords and header values are credentials: store them only in the protected configuration and never in public pages, logs, or backup files. JSON backup deliberately removes HTTP auth fields, headers, URL userinfo, query strings, and fragments; reconfigure them after restore.</p>
+<h2 id="push">Push heartbeats</h2>
+<p>Create a push monitor through the dashboard, REST API, MCP, or TOML. API/MCP creation and token rotation return the raw push token once. For a TOML-created monitor, use the operational push-token rotation endpoint to obtain a usable raw token. Send heartbeats to <code>POST /api/push/{id}</code> with that dedicated token. This endpoint authenticates the push token itself and is not an anonymous general-purpose API route.</p>
+<pre><code>POST /api/push/&lt;monitor-id&gt;
+Authorization: Bearer &lt;dedicated-push-token&gt;</code></pre>
+<p>Rotate the token from the operational API when needed. JSON backup excludes push tokens, so rotate or recreate them after recovery.</p>
+<h2 id="latency">Timing details</h2>
+<p>Successful raw checks retain DNS/connect/TLS/TTFB phases when available. Missing phases are omitted rather than reported as zero. Aggregates contribute to total latency but do not invent phase detail. See <a href="status-pages.html">Status pages and latency</a> for charts and supported periods.</p>
+<h2 id="m2">Not in M1</h2>
+<p>STARTTLS, Postgres, MySQL, UDP, gRPC, and NTP monitor types are M2-scope and are not available as documented M1 monitor types.</p>

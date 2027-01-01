@@ -1,0 +1,26 @@
+<h1>Installation</h1>
+<p>Illuin does not require Docker, a container runtime, or a separate database server. Download the static asset for your platform, or build from the Rust workspace.</p>
+<h2 id="linux">Linux</h2>
+<pre><code>curl -L https://github.com/damienmillet/illuin/releases/latest/download/illuin-x86_64-unknown-linux-musl -o illuin
+chmod +x illuin
+sudo ./illuin install
+sudo systemctl enable --now illuin</code></pre>
+<p>Use the ARM64 musl asset on AArch64. The installer copies the binary to <code>/usr/local/bin/illuin</code>, creates the <code>illuin</code> system user, writes configuration under <code>/etc/illuin</code>, stores data under <code>/var/lib/illuin</code>, and installs a hardened systemd unit.</p>
+<p>The installer or deployment script can create <code>/etc/illuin/illuin.env</code> with random credentials. It uses mode <code>0600</code> and never overwrites an existing file. Keep this file readable only by the service administrator; do not commit it or print its values.</p>
+<h2 id="icmp">ICMP privileges</h2>
+<p>ICMP monitors invoke the system <code>ping</code> command and need suitable raw-socket permission. On Linux, install <code>iputils-ping</code> or <code>iputils</code> and grant only the required capability:</p>
+<pre><code>sudo setcap cap_net_raw+ep /usr/local/bin/illuin</code></pre>
+<p>On macOS, raw ICMP normally requires running the process with appropriate privileges; <code>setcap</code> is Linux-only. Run <a href="cli.html">illuin doctor</a> after installation to check the capability.</p>
+<h2 id="macos">macOS and source builds</h2>
+<p>macOS has no systemd unit. Run the binary directly or configure a <code>launchd</code> service. The default relative paths are <code>illuin.toml</code> and <code>illuin.db</code> unless overridden.</p>
+<pre><code>git clone https://github.com/damienmillet/illuin
+cd illuin
+cargo build --release
+./target/release/illuin serve</code></pre>
+<h2 id="verify">Verify the installation</h2>
+<ul>
+  <li><code>GET /healthz</code> is the liveness probe.</li>
+  <li><code>GET /readyz</code> is the readiness probe.</li>
+  <li><code>illuin doctor --json</code> checks configuration, SQLite, DNS, IPv6, ICMP, and the configured bind port.</li>
+</ul>
+<p>Do not expose a new installation publicly while it is in setup mode. Create the first owner first; see <a href="roles.html">Roles and sessions</a>.</p>

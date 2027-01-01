@@ -1,0 +1,27 @@
+<h1>Roles and sessions</h1>
+<h2 id="matrix">Permission matrix</h2>
+<table>
+<thead><tr><th>Capability</th><th>Owner</th><th>Admin</th><th>Viewer</th></tr></thead>
+<tbody>
+<tr><td>Read dashboard and operational REST data</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+<tr><td>Mutate monitors, incidents, maintenance, pages, and notification tests</td><td>Yes</td><td>Yes</td><td>No — <code>403</code></td></tr>
+<tr><td>Manage users and roles</td><td>Yes</td><td>No — <code>403</code></td><td>No — <code>403</code></td></tr>
+<tr><td>Create, list, or revoke API tokens</td><td>Yes</td><td>No — <code>403</code></td><td>No — <code>403</code></td></tr>
+</tbody>
+</table>
+<p>Authorization is enforced server-side on dashboard and REST routes. Hidden buttons are not a security control. Anonymous UI requests redirect to <code>/login</code>; authenticated but forbidden requests receive <code>403</code>.</p>
+<h2 id="accounts">Account invariants and CLI</h2>
+<p>The first user is always owner, including after migration of an older database. Later users default to viewer. The last owner cannot be demoted or deleted.</p>
+<pre><code>illuin user add first-owner
+illuin user add read-only-user
+illuin user add operator --role admin
+illuin user set-role read-only-user admin
+illuin user list
+illuin user remove read-only-user</code></pre>
+<p>Passwords are read from stdin when <code>--password</code> is omitted and must contain at least 8 characters. The local CLI is a trusted server-administrator channel; protect shell history and host access accordingly.</p>
+<p>Owners can also use <code>/dashboard/users</code>, <code>GET /api/users</code>, <code>POST /api/users/{id}/role</code>, and <code>DELETE /api/users/{id}</code>. Responses omit password hashes.</p>
+<h2 id="sessions">Session security and immediate role changes</h2>
+<p>Passwords use argon2id. Sessions use an <code>HttpOnly</code>, <code>SameSite=Lax</code> cookie; only SHA-256 session-token hashes are stored. Set <code>ILLUIN_SECURE_COOKIES=1</code> behind HTTPS and configure <code>ILLUIN_SESSION_TTL_SECONDS</code> as needed.</p>
+<p>The user and role are reloaded from SQLite on every session request, so role changes affect existing sessions immediately. REST accepts the same session cookie or a Bearer credential.</p>
+<h2 id="setup">Setup mode</h2>
+<p>With no users, the dashboard intentionally remains in unprotected setup mode and displays a warning. Create the first owner before exposing it. A JSON-restored database contains no users and therefore starts in this mode.</p>
