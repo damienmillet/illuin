@@ -1,3 +1,4 @@
+pub mod check;
 pub mod install;
 pub mod serve;
 pub mod uninstall;
@@ -17,6 +18,8 @@ pub struct Cli {
 
 #[derive(Subcommand)]
 pub enum Commands {
+    /// Run selected monitors once and exit with a CI-friendly status
+    Check(check::CheckArgs),
     /// Start the Illuin server (default)
     Serve(serve::ServeArgs),
     /// Install Illuin as a systemd service (Linux only)
