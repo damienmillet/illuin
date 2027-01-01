@@ -595,6 +595,7 @@ mod tests {
         let state = AppState {
             storage: storage.clone(),
             admin_token: Some("admin-test-token".to_string()),
+            auth: crate::auth::AuthConfig::default(),
             mcp: McpConfig::default(),
             runtime,
         };
@@ -1139,6 +1140,7 @@ mod tests {
         let state = AppState {
             storage: storage.clone(),
             admin_token: Some("admin-test-token".to_string()),
+            auth: crate::auth::AuthConfig::default(),
             mcp: McpConfig::default(),
             runtime,
         };

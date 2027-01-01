@@ -605,6 +605,48 @@ pub struct UptimeSummary {
     pub total_downtime_seconds: u64,
 }
 
+/// Role of a dashboard user.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UserRole {
+    #[default]
+    Admin,
+    // Reserved for a future read-only role (M2).
+    Viewer,
+}
+
+impl fmt::Display for UserRole {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            UserRole::Admin => write!(f, "admin"),
+            UserRole::Viewer => write!(f, "viewer"),
+        }
+    }
+}
+
+/// A dashboard user account.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct User {
+    pub id: Uuid,
+    pub username: String,
+    pub password_hash: String,
+    pub role: UserRole,
+    pub created_at: jiff::Timestamp,
+}
+
+impl User {
+    /// Creates a new user with the given username and password hash.
+    pub fn new(username: String, password_hash: String, role: UserRole) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            username,
+            password_hash,
+            role,
+            created_at: jiff::Timestamp::now(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -6,7 +6,7 @@
 use async_trait::async_trait;
 use illuin_core::{
     CheckResult, HourlyAggregate, Incident, LatencySummary, MaintenanceState, MaintenanceWindow,
-    Monitor, MonitorState, RetentionReport, UptimeSummary,
+    Monitor, MonitorState, RetentionReport, UptimeSummary, User,
 };
 use uuid::Uuid;
 
@@ -186,4 +186,39 @@ pub trait Storage: Send + Sync {
         monitor_id: Uuid,
         period_hours: u32,
     ) -> anyhow::Result<LatencySummary>;
+
+    // --- Users & sessions ---
+
+    /// Create a new user.
+    async fn create_user(&self, user: &User) -> anyhow::Result<()>;
+
+    /// Get a user by username.
+    async fn get_user_by_username(&self, username: &str) -> anyhow::Result<Option<User>>;
+
+    /// List all users.
+    async fn list_users(&self) -> anyhow::Result<Vec<User>>;
+
+    /// Count all users.
+    async fn count_users(&self) -> anyhow::Result<u64>;
+
+    /// Delete a user and all their sessions.
+    async fn delete_user(&self, id: Uuid) -> anyhow::Result<()>;
+
+    /// Create a session. `token_hash` is the SHA-256 hash of the session token.
+    async fn create_session(
+        &self,
+        token_hash: &str,
+        user_id: Uuid,
+        expires_at: jiff::Timestamp,
+    ) -> anyhow::Result<()>;
+
+    /// Get the user attached to a session token hash, if the session exists
+    /// and is not expired.
+    async fn get_session_user(&self, token_hash: &str) -> anyhow::Result<Option<User>>;
+
+    /// Delete a session by token hash.
+    async fn delete_session(&self, token_hash: &str) -> anyhow::Result<()>;
+
+    /// Delete all expired sessions.
+    async fn delete_expired_sessions(&self) -> anyhow::Result<u64>;
 }

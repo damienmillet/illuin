@@ -14,7 +14,7 @@ use async_trait::async_trait;
 use illuin_core::{
     CheckDetails, CheckResult, HourlyAggregate, Incident, IncidentCause, LatencySummary,
     MaintenanceState, MaintenanceWindow, Monitor, MonitorConfig, MonitorState, MonitorType,
-    RetentionReport, UptimeSummary,
+    RetentionReport, UptimeSummary, User, UserRole,
 };
 use rusqlite::OptionalExtension;
 use std::path::Path;
@@ -601,6 +601,203 @@ impl Storage for SqliteStorage {
         self.get_latency_summary_at(monitor_id, period_hours, jiff::Timestamp::now())
             .await
     }
+    async fn create_user(&self, user: &User) -> anyhow::Result<()> {
+        let user = user.clone();
+        self.conn
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT INTO users (id, username, password_hash, role, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    rusqlite::params![
+                        user.id.to_string(),
+                        user.username,
+                        user.password_hash,
+                        user.role.to_string(),
+                        user.created_at.to_string(),
+                    ],
+                )?;
+                Ok(())
+            })
+            .await?;
+        Ok(())
+    }
+
+    async fn get_user_by_username(&self, username: &str) -> anyhow::Result<Option<User>> {
+        let username = username.to_string();
+        let result = self
+            .conn
+            .call(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT id, username, password_hash, role, created_at FROM users WHERE username = ?1",
+                )?;
+                let mut rows = stmt.query(rusqlite::params![username])?;
+                if let Some(row) = rows.next()? {
+                    Ok(Some(row_to_user(row)?))
+                } else {
+                    Ok(None)
+                }
+            })
+            .await?;
+        Ok(result)
+    }
+
+    async fn list_users(&self) -> anyhow::Result<Vec<User>> {
+        let result = self
+            .conn
+            .call(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT id, username, password_hash, role, created_at FROM users ORDER BY username",
+                )?;
+                let rows: Vec<User> = stmt
+                    .query_map([], row_to_user)?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(rows)
+            })
+            .await?;
+        Ok(result)
+    }
+
+    async fn count_users(&self) -> anyhow::Result<u64> {
+        let result = self
+            .conn
+            .call(move |conn| {
+                let count: i64 =
+                    conn.query_row("SELECT COUNT(*) FROM users", [], |row| row.get(0))?;
+                Ok(count as u64)
+            })
+            .await?;
+        Ok(result)
+    }
+
+    async fn delete_user(&self, id: Uuid) -> anyhow::Result<()> {
+        self.conn
+            .call(move |conn| {
+                conn.execute(
+                    "DELETE FROM users WHERE id = ?1",
+                    rusqlite::params![id.to_string()],
+                )?;
+                Ok(())
+            })
+            .await?;
+        Ok(())
+    }
+
+    async fn create_session(
+        &self,
+        token_hash: &str,
+        user_id: Uuid,
+        expires_at: jiff::Timestamp,
+    ) -> anyhow::Result<()> {
+        let token_hash = token_hash.to_string();
+        self.conn
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?1, ?2, ?3, ?4)",
+                    rusqlite::params![
+                        token_hash,
+                        user_id.to_string(),
+                        expires_at.to_string(),
+                        jiff::Timestamp::now().to_string(),
+                    ],
+                )?;
+                Ok(())
+            })
+            .await?;
+        Ok(())
+    }
+
+    async fn get_session_user(&self, token_hash: &str) -> anyhow::Result<Option<User>> {
+        let token_hash = token_hash.to_string();
+        let result = self
+            .conn
+            .call(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT u.id, u.username, u.password_hash, u.role, u.created_at, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?1",
+                )?;
+                let mut rows = stmt.query(rusqlite::params![token_hash])?;
+                if let Some(row) = rows.next()? {
+                    let user = row_to_user(row)?;
+                    let expires_at: String = row.get(5)?;
+                    let expires_at = expires_at
+                        .parse::<jiff::Timestamp>()
+                        .map_err(serde_err)?;
+                    if expires_at <= jiff::Timestamp::now() {
+                        return Ok(None);
+                    }
+                    Ok(Some(user))
+                } else {
+                    Ok(None)
+                }
+            })
+            .await?;
+        Ok(result)
+    }
+
+    async fn delete_session(&self, token_hash: &str) -> anyhow::Result<()> {
+        let token_hash = token_hash.to_string();
+        self.conn
+            .call(move |conn| {
+                conn.execute(
+                    "DELETE FROM sessions WHERE token_hash = ?1",
+                    rusqlite::params![token_hash],
+                )?;
+                Ok(())
+            })
+            .await?;
+        Ok(())
+    }
+
+    async fn delete_expired_sessions(&self) -> anyhow::Result<u64> {
+        let result = self
+            .conn
+            .call(move |conn| {
+                let mut stmt = conn.prepare("SELECT token_hash, expires_at FROM sessions")?;
+                let rows: Vec<(String, String)> = stmt
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                let now = jiff::Timestamp::now();
+                let mut deleted = 0u64;
+                for (token_hash, expires_at) in rows {
+                    let expired = expires_at
+                        .parse::<jiff::Timestamp>()
+                        .map(|ts| ts <= now)
+                        .unwrap_or(true);
+                    if expired {
+                        conn.execute(
+                            "DELETE FROM sessions WHERE token_hash = ?1",
+                            rusqlite::params![token_hash],
+                        )?;
+                        deleted += 1;
+                    }
+                }
+                Ok(deleted)
+            })
+            .await?;
+        Ok(result)
+    }
+}
+
+fn row_to_user(row: &rusqlite::Row) -> rusqlite::Result<User> {
+    let id_str: String = row.get(0)?;
+    let username: String = row.get(1)?;
+    let password_hash: String = row.get(2)?;
+    let role_str: String = row.get(3)?;
+    let created_at_str: String = row.get(4)?;
+
+    let role = match role_str.as_str() {
+        "admin" => UserRole::Admin,
+        "viewer" => UserRole::Viewer,
+        _ => UserRole::Admin,
+    };
+
+    Ok(User {
+        id: Uuid::from_str(&id_str).map_err(serde_err)?,
+        username,
+        password_hash,
+        role,
+        created_at: created_at_str
+            .parse::<jiff::Timestamp>()
+            .map_err(serde_err)?,
+    })
 }
 
 fn row_to_monitor(row: &rusqlite::Row) -> rusqlite::Result<Monitor> {
@@ -1209,5 +1406,161 @@ mod tests {
         assert!(remaining
             .iter()
             .any(|check| check.timestamp == "2026-01-31T12:00:00Z".parse().unwrap()));
+    }
+    async fn setup() -> SqliteStorage {
+        let storage = SqliteStorage::new_in_memory()
+            .await
+            .expect("In-memory storage should be created");
+        storage.migrate().await.expect("Migrations should run");
+        storage
+    }
+
+    fn test_user(username: &str) -> User {
+        User::new(
+            username.to_string(),
+            "hashed-password".to_string(),
+            UserRole::Admin,
+        )
+    }
+
+    #[tokio::test]
+    async fn user_roundtrip() {
+        let storage = setup().await;
+        let user = test_user("alice");
+
+        storage.create_user(&user).await.unwrap();
+
+        let fetched = storage
+            .get_user_by_username("alice")
+            .await
+            .unwrap()
+            .expect("User should exist");
+        assert_eq!(fetched.id, user.id);
+        assert_eq!(fetched.username, "alice");
+        assert_eq!(fetched.password_hash, "hashed-password");
+        assert_eq!(fetched.role, UserRole::Admin);
+
+        assert!(storage.get_user_by_username("bob").await.unwrap().is_none());
+        assert_eq!(storage.count_users().await.unwrap(), 1);
+        assert_eq!(storage.list_users().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn duplicate_username_is_rejected() {
+        let storage = setup().await;
+        storage.create_user(&test_user("alice")).await.unwrap();
+        let result = storage.create_user(&test_user("alice")).await;
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn delete_user_removes_user_and_sessions() {
+        let storage = setup().await;
+        let user = test_user("alice");
+        storage.create_user(&user).await.unwrap();
+        storage
+            .create_session(
+                "token-hash",
+                user.id,
+                jiff::Timestamp::now() + jiff::Span::new().hours(1),
+            )
+            .await
+            .unwrap();
+
+        storage.delete_user(user.id).await.unwrap();
+
+        assert_eq!(storage.count_users().await.unwrap(), 0);
+        assert!(storage
+            .get_session_user("token-hash")
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn session_returns_user_when_valid() {
+        let storage = setup().await;
+        let user = test_user("alice");
+        storage.create_user(&user).await.unwrap();
+        storage
+            .create_session(
+                "valid-token",
+                user.id,
+                jiff::Timestamp::now() + jiff::Span::new().hours(1),
+            )
+            .await
+            .unwrap();
+
+        let session_user = storage
+            .get_session_user("valid-token")
+            .await
+            .unwrap()
+            .expect("Valid session should return the user");
+        assert_eq!(session_user.id, user.id);
+
+        assert!(storage
+            .get_session_user("unknown-token")
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn expired_session_returns_no_user() {
+        let storage = setup().await;
+        let user = test_user("alice");
+        storage.create_user(&user).await.unwrap();
+        storage
+            .create_session(
+                "expired-token",
+                user.id,
+                jiff::Timestamp::now() - jiff::Span::new().hours(1),
+            )
+            .await
+            .unwrap();
+
+        assert!(storage
+            .get_session_user("expired-token")
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn delete_session_and_expired_sessions() {
+        let storage = setup().await;
+        let user = test_user("alice");
+        storage.create_user(&user).await.unwrap();
+        storage
+            .create_session(
+                "valid-token",
+                user.id,
+                jiff::Timestamp::now() + jiff::Span::new().hours(1),
+            )
+            .await
+            .unwrap();
+        storage
+            .create_session(
+                "expired-token",
+                user.id,
+                jiff::Timestamp::now() - jiff::Span::new().hours(1),
+            )
+            .await
+            .unwrap();
+
+        let deleted = storage.delete_expired_sessions().await.unwrap();
+        assert_eq!(deleted, 1);
+        assert!(storage
+            .get_session_user("valid-token")
+            .await
+            .unwrap()
+            .is_some());
+
+        storage.delete_session("valid-token").await.unwrap();
+        assert!(storage
+            .get_session_user("valid-token")
+            .await
+            .unwrap()
+            .is_none());
     }
 }

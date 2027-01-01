@@ -114,6 +114,7 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
                 .and_then(|config| config.server.admin_token.clone())
         }),
         mcp: McpConfig::from_env(),
+        auth: illuin_web::auth::AuthConfig::from_env(),
         runtime: runtime.clone(),
     };
 

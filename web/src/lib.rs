@@ -1,14 +1,17 @@
 //! Web server, REST API and dashboard for Illuin.
 
 pub mod api;
+pub mod auth;
 pub mod dashboard;
 pub mod health;
 pub mod mcp;
 pub mod notifications;
 pub mod runtime;
 
+use auth::AuthConfig;
 use axum::{
     http::{StatusCode, Uri},
+    middleware,
     response::{Html, IntoResponse, Response},
     Json, Router,
 };
@@ -24,16 +27,22 @@ pub struct AppState {
     pub storage: Arc<dyn Storage>,
     pub admin_token: Option<String>,
     pub mcp: McpConfig,
+    pub auth: AuthConfig,
     pub runtime: Arc<MonitorRuntime>,
 }
 
 /// Build the full application router.
 pub fn build_router(state: AppState) -> Router {
+    let dashboard = dashboard::routes(state.clone()).layer(middleware::from_fn_with_state(
+        state.clone(),
+        auth::require_auth,
+    ));
     Router::new()
         .merge(health::routes())
         .merge(api::routes(state.clone()))
         .merge(mcp::routes(state.clone()))
-        .merge(dashboard::routes(state))
+        .merge(auth::routes(state.clone()))
+        .merge(dashboard)
         .fallback(not_found)
 }
 

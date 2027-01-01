@@ -23,7 +23,7 @@ Self-hosted uptime monitor and status pages in Rust. A single static binary, zer
 - **SQLite embedded** — WAL mode, zero configuration
 - **REST API** — everything controllable via API
 - **MCP server** — scoped monitoring tools for AI agents over Streamable HTTP
-- **Dashboard** — server-rendered UI with HTMX, dark mode
+- **Dashboard** — server-rendered UI with HTMX, dark mode, user authentication
 - **Notifications** — webhook, Discord, Slack, ntfy, SMTP email, Telegram
 - **Anti-false-positives** — retry thresholds, deduplicated alerts
 - **Scheduled maintenance** — one-time, daily, and weekly windows with IANA timezones
@@ -197,7 +197,26 @@ timezone = "Europe/Paris"
 | `ILLUIN_SMTP_USERNAME` | Username for SMTP channels using the default credential environment mapping | unset |
 | `ILLUIN_SMTP_PASSWORD` | Password for SMTP channels using the default credential environment mapping | unset |
 | `ILLUIN_TELEGRAM_BOT_TOKEN` | Bot token for Telegram channels using the default credential environment mapping | unset |
+| `ILLUIN_SESSION_TTL_SECONDS` | Dashboard session duration in seconds | `604800` (7 days) |
+| `ILLUIN_SECURE_COOKIES` | Set the `Secure` attribute on the session cookie (`1`/`true`) — enable behind an HTTPS reverse proxy | `false` |
 | `RUST_LOG` | Log level | `info` |
+
+## Dashboard Authentication
+
+The dashboard is protected by user accounts with cookie-based sessions. The REST API keeps its separate Bearer token authentication (`ILLUIN_ADMIN_TOKEN`), and MCP keeps its dedicated tokens.
+
+While **no user account exists**, the dashboard stays reachable in *setup mode* and displays a warning banner, so existing installations are not locked out after upgrading. Authentication is enforced as soon as the first user is created.
+
+```bash
+# Create the first user (run on the server, against the same database as the service)
+sudo illuin user add admin --config /etc/illuin/illuin.toml --database /var/lib/illuin/illuin.db
+# The password is read from stdin if --password is omitted (minimum 8 characters)
+
+sudo illuin user list    # List users
+sudo illuin user remove admin
+```
+
+Once a user exists, dashboard routes redirect to `/login`. Sessions use an `HttpOnly`, `SameSite=Lax` cookie; only a SHA-256 hash of the session token is stored in the database, and passwords are hashed with argon2id. Set `ILLUIN_SECURE_COOKIES=1` when serving over HTTPS (e.g. behind a reverse proxy). `ILLUIN_SESSION_TTL_SECONDS` controls the session lifetime.
 
 ## Maintenance Windows
 
