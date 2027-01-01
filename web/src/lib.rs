@@ -8,6 +8,7 @@ pub mod dashboard;
 pub mod health;
 pub mod latency;
 pub mod mcp;
+pub(crate) mod monitor_dashboard;
 pub mod notifications;
 pub mod public_metrics;
 pub mod runtime;
