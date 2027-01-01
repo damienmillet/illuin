@@ -92,6 +92,17 @@ EOF
 ./illuin
 ```
 
+### Windows (x86_64)
+
+Create `illuin.toml` with the same format as the Linux example, then download and run the native MSVC binary from PowerShell in that directory:
+
+```powershell
+Invoke-WebRequest -Uri https://github.com/damienmillet/illuin/releases/latest/download/illuin-x86_64-pc-windows-msvc.exe -OutFile illuin.exe
+.\illuin.exe serve --config .\illuin.toml --database .\illuin.db
+```
+
+Windows does not use the Linux systemd installer.
+
 Open http://localhost:8080 to access the dashboard.
 
 > **Note:** The macOS binary is dynamically linked. The Linux binaries are fully static (musl).
@@ -970,6 +981,7 @@ Releases are automated via [release-please](https://github.com/googleapis/releas
 | Linux x86_64 | `x86_64-unknown-linux-musl` | `illuin-x86_64-unknown-linux-musl` | Static (musl) |
 | Linux ARM64 (RPi 5) | `aarch64-unknown-linux-musl` | `illuin-aarch64-unknown-linux-musl` | Static (musl) |
 | macOS Apple Silicon | `aarch64-apple-darwin` | `illuin-aarch64-apple-darwin` | Dynamic |
+| Windows x86_64 | `x86_64-pc-windows-msvc` | `illuin-x86_64-pc-windows-msvc.exe` | Native (MSVC) |
 
 ## Architecture
 
