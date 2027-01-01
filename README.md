@@ -85,6 +85,22 @@ Open http://localhost:8080 to access the dashboard.
 
 > **Note:** The macOS binary is dynamically linked. The Linux binaries are fully static (musl).
 
+## One-shot CI checks
+
+`illuin check` executes selected monitors once through the existing checker, retry, timeout, state-machine, and persistence path without starting the HTTP server or binding a port. It loads and synchronizes `--config` like `illuin serve`, then uses `--database` (or `ILLUIN_DATABASE`/the config database path) for results.
+
+```bash
+# All monitors, human output
+illuin check --config /etc/illuin/illuin.toml --database /var/lib/illuin/illuin.db
+
+# Exact ID/name selection (repeat flags to select several), JSON output
+illuin check --config illuin.toml --database illuin.db \
+  --id 7d3f2f52-38f4-4f0f-8f38-3f34f52f38ab \
+  --name "API Health" --json
+```
+
+With no ID/name flags, all monitors are selected. IDs and exact, case-sensitive names are combined as a union. An empty or unknown selection is an error. Exit codes are explicit: `0` when every selected check is operational, `1` when any check is down or fails, and `2` for usage, configuration, or empty-selection errors. JSON output has a `results` array containing `name`, `state`, `latency_ms`, and a safe categorical `error`; raw checker errors, URLs, credentials, and sensitive headers are deliberately omitted. Results and incidents are persisted consistently with manual checks. Continuous scheduling, remote execution, and notification changes are out of scope.
+
 ## Configuration
 
 Configuration is done via TOML file or environment variables.

@@ -149,7 +149,7 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn load_config(path: &Path) -> anyhow::Result<Option<Config>> {
+pub(crate) fn load_config(path: &Path) -> anyhow::Result<Option<Config>> {
     match std::fs::metadata(path) {
         Ok(_) => Config::load(path).map(Some).map_err(|errors| {
             let details = errors
@@ -172,7 +172,10 @@ fn load_config(path: &Path) -> anyhow::Result<Option<Config>> {
     }
 }
 
-async fn sync_monitors(storage: &dyn Storage, entries: &[MonitorEntry]) -> anyhow::Result<()> {
+pub(crate) async fn sync_monitors(
+    storage: &dyn Storage,
+    entries: &[MonitorEntry],
+) -> anyhow::Result<()> {
     let existing_monitors = storage.list_monitors().await?;
 
     for entry in entries {
