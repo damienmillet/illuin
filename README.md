@@ -656,6 +656,26 @@ export ILLUIN_MCP_ALLOWED_ORIGINS="https://agent.example.com"
 
 The MCP endpoint uses the same server and port as the REST API and dashboard; no additional process or port is required.
 
+## Environment diagnostics
+
+`illuin doctor` runs read-only probes for common environment and deployment failures. It never runs migrations, never creates or rewrites the database, never sends notifications, and never rewrites the configuration. Each diagnostic reports `pass`, `fail`, or `skip` with an actionable message; the exit code is `0` when no required check fails, `1` when any check fails, and `2` for invalid invocation. `--json` emits a `checks` array with `name`, `status`, and `message`. Sensitive environment values, configuration secrets, and URL credentials are redacted from all output.
+
+```bash
+illuin doctor --config /etc/illuin/illuin.toml --database /var/lib/illuin/illuin.db
+illuin doctor --json
+```
+
+| Diagnostic | Pass | Fail / Skip and remediation |
+|------------|------|------------------------------|
+| `configuration` | The config file exists and parses | `fail`: fix the reported TOML/validation errors and rerun. `skip`: no config file; built-in defaults will be used |
+| `database` | The SQLite file opens read-only, passes `quick_check`, and has the schema | `fail`: invalid file (fix `database.path` or restore a backup), missing schema (start `illuin serve` once to migrate), corruption (restore a backup), or unreadable (check permissions). `skip`: the file does not exist yet; it is created on first start |
+| `dns` | Every configured monitor hostname resolves (5s timeout each) | `fail`: check `/etc/resolv.conf`, the resolver, and the monitor hosts. `skip`: no hostnames configured |
+| `ipv6` | Binding the IPv6 loopback succeeds | `fail`: check the host network configuration. `skip`: IPv6 is unavailable; IPv6 monitors and IPv6 binding will fail |
+| `icmp` | `ping 127.0.0.1` succeeds (only required when ICMP monitors exist) | `fail`: install `iputils-ping`/`iputils` if `ping` is missing, or grant `sudo setcap cap_net_raw+ep <illuin-binary>`. `skip`: no ICMP monitors configured |
+| `port` | The configured server `host`/`port` (flags, `ILLUIN_HOST`/`ILLUIN_PORT`, or config) can be bound | `fail`: stop the conflicting process or change `server.port`; for other bind errors check `server.host` and firewall rules |
+
+Automatic repair, package installation, privilege escalation, and remote diagnostics are out of scope.
+
 ## CLI
 
 Illuin ships as a single binary with built-in subcommands:
@@ -663,6 +683,8 @@ Illuin ships as a single binary with built-in subcommands:
 ```bash
 illuin              # Start the server (default)
 illuin serve        # Start the server (explicit)
+illuin check        # Run selected monitors once (CI-friendly exit codes)
+illuin doctor       # Diagnose environment and deployment issues
 illuin install      # Install as a systemd service (Linux, requires root)
 illuin upgrade      # Upgrade to the latest release (Linux, requires root)
 illuin uninstall    # Remove the systemd service (Linux, requires root)

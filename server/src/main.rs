@@ -14,6 +14,13 @@ async fn main() -> anyhow::Result<()> {
                 std::process::exit(2);
             }
         },
+        Some(cli::Commands::Doctor(doctor_args)) => match cli::doctor::run(doctor_args).await {
+            Ok(code) => std::process::exit(code),
+            Err(error) => {
+                eprintln!("{error:#}");
+                std::process::exit(2);
+            }
+        },
         Some(cli::Commands::Serve(serve_args)) => cli::serve::run(serve_args).await,
         Some(cli::Commands::Install(install_args)) => cli::install::run(install_args),
         Some(cli::Commands::Upgrade(upgrade_args)) => cli::upgrade::run(upgrade_args).await,
