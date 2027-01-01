@@ -10,6 +10,8 @@ Self-hosted uptime monitor and status pages in Rust. A single static binary, zer
 
 [![CI](https://github.com/damienmillet/illuin/actions/workflows/ci.yml/badge.svg)](https://github.com/damienmillet/illuin/actions/workflows/ci.yml)
 [![Release](https://github.com/damienmillet/illuin/actions/workflows/release.yml/badge.svg)](https://github.com/damienmillet/illuin/actions/workflows/release.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Version](https://img.shields.io/github/v/release/damienmillet/illuin?label=Version)](https://github.com/damienmillet/illuin/releases/latest)
 
 ## Features
 
@@ -40,34 +42,37 @@ The versioned English M1 guide has a reproducible static-site build with navigat
 - [REST API and scopes](docs/site/content/api.html) · [MCP](docs/site/content/mcp.html)
 - [Backup and restore](docs/site/content/backup-restore.html) · [CLI reference](docs/site/content/cli.html) · [Security](docs/site/content/security.html)
 
+## Screenshots
+
+Captured from the real application on loopback with synthetic monitors and accounts; no credentials, tokens, or production data are shown.
+
+Private dashboard:
+
+![Illuin private dashboard showing synthetic monitor states](docs/images/dashboard.png)
+
+Public status page:
+
+![Illuin public status page showing synthetic uptime and timeline data](docs/images/status-page.png)
+
+See [screenshot provenance](docs/images/README.md) for the capture environment.
+
 ## Quick Start
 
-### Linux (x86_64 / ARM64)
+On Linux x86_64, run these exactly three commands from a clean directory:
 
 ```bash
-# Download the static binary for your platform
-# Linux x86_64:
 curl -L https://github.com/damienmillet/illuin/releases/latest/download/illuin-x86_64-unknown-linux-musl -o illuin
-# Linux ARM64 (Raspberry Pi 5, etc.):
-# curl -L https://github.com/damienmillet/illuin/releases/latest/download/illuin-aarch64-unknown-linux-musl -o illuin
-
 chmod +x illuin
-
-# Create a config file
-cat > illuin.toml << 'EOF'
-[server]
-port = 8080
-
-[[monitors]]
-name = "My Website"
-type = "http"
-url = "https://example.com"
-interval_seconds = 60
-EOF
-
-# Run
 ./illuin
 ```
+
+The server starts on `127.0.0.1:8080` without requiring a configuration file. Open http://localhost:8080 to access the dashboard, then see [Configuration](#configuration) to add your first monitor.
+
+For other platforms, use the same three-step pattern with the corresponding asset and instructions below: [Linux ARM64](#linux-arm64), [macOS Apple Silicon](#macos-apple-silicon), or [Windows x86_64](#windows-x86_64).
+
+### Linux (ARM64)
+
+Download `illuin-aarch64-unknown-linux-musl` from the [latest release](https://github.com/damienmillet/illuin/releases/latest), make it executable, and run it as shown in the primary quick start. Raspberry Pi 5 and other AArch64 systems use this static musl asset.
 
 ### macOS (Apple Silicon)
 
@@ -1005,6 +1010,8 @@ Releases are automated via [release-please](https://github.com/googleapis/releas
 MIT — see [LICENSE](LICENSE). Third-party runtime assets and their licenses are listed in [THIRD_PARTY_NOTICES.md](web/assets/THIRD_PARTY_NOTICES.md).
 
 ## Name Origin
+
+**Affiliation notice:** Illuin is an independent uptime-monitoring project and is **not affiliated with ILLUIN Technology**, the French document-AI company, or its ColPali/ColQwen projects.
 
 Illuin is the Lamp of the North of the Valar (The Silmarillion). With Ormal, the Lamp of the South, it lit the world in the Spring of Arda before the Trees.
 
