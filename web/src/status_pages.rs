@@ -7,8 +7,8 @@ use crate::{
 };
 use axum::{
     body::Bytes,
-    extract::{Path, State},
-    http::StatusCode,
+    extract::{Form, Path, State},
+    http::{header, HeaderMap, StatusCode},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
     Extension, Router,
@@ -19,6 +19,49 @@ use illuin_core::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use uuid::Uuid;
+
+const STATUS_THEME_COOKIE: &str = "illuin_status_theme";
+const STATUS_THEME_MAX_AGE_SECONDS: u64 = 365 * 24 * 60 * 60;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum StatusTheme {
+    Auto,
+    Light,
+    Dark,
+    Oled,
+}
+
+impl StatusTheme {
+    const ALL: [Self; 4] = [Self::Auto, Self::Light, Self::Dark, Self::Oled];
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Light => "light",
+            Self::Dark => "dark",
+            Self::Oled => "oled",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|theme| theme.as_str() == value)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (operating system)",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+            Self::Oled => "OLED (true black)",
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct StatusThemeForm {
+    theme: String,
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct StatusPageInput {
@@ -43,6 +86,7 @@ struct PublicStatusPage {
     name: String,
     slug: String,
     description: Option<String>,
+    theme: StatusTheme,
     monitors: Vec<PublicStatusMonitor>,
 }
 
@@ -57,6 +101,7 @@ struct PublicStatusMonitor {
 pub fn public_routes(state: AppState) -> Router {
     Router::new()
         .route("/status/{slug}", get(public_page))
+        .route("/status/{slug}/theme", post(set_status_theme))
         .with_state(state)
 }
 
@@ -260,6 +305,7 @@ pub(crate) async fn delete_page(state: &AppState, id: Uuid) -> Result<(), Status
 async fn build_public_page(
     state: &AppState,
     slug: &str,
+    theme: StatusTheme,
 ) -> Result<Option<PublicStatusPage>, StatusCode> {
     let page = state
         .storage
@@ -307,18 +353,35 @@ async fn build_public_page(
         name: page.name,
         slug: page.slug,
         description: page.description,
+        theme,
         monitors,
     }))
 }
 
-async fn public_page(State(state): State<AppState>, Path(slug): Path<String>) -> Response {
-    match build_public_page(&state, &slug).await {
+fn visitor_theme(headers: &HeaderMap) -> StatusTheme {
+    headers
+        .get(header::COOKIE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|cookies| {
+            cookies.split(';').find_map(|cookie| {
+                let (name, value) = cookie.trim().split_once('=')?;
+                (name == STATUS_THEME_COOKIE)
+                    .then(|| StatusTheme::parse(value))
+                    .flatten()
+            })
+        })
+        .unwrap_or(StatusTheme::Auto)
+}
+
+async fn public_page(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    match build_public_page(&state, &slug, visitor_theme(&headers)).await {
         Ok(Some(page)) => (
             StatusCode::OK,
-            [(
-                axum::http::header::CONTENT_SECURITY_POLICY,
-                "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-            )],
+            [(header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")],
             Html(render_public_page(&page)),
         )
             .into_response(),
@@ -331,6 +394,43 @@ async fn public_page(State(state): State<AppState>, Path(slug): Path<String>) ->
             .into_response(),
         Err(status) => status.into_response(),
     }
+}
+
+async fn set_status_theme(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+    Form(form): Form<StatusThemeForm>,
+) -> Response {
+    let page = state
+        .storage
+        .get_status_page_by_slug(&slug)
+        .await
+        .map_err(|error| log_storage_error(error, "get_status_page_by_slug"));
+    match page {
+        Ok(Some(page)) if page.public => {}
+        Ok(_) => return StatusCode::NOT_FOUND.into_response(),
+        Err(status) => return status.into_response(),
+    }
+    let Some(theme) = StatusTheme::parse(&form.theme) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let secure = if state.auth.secure_cookies {
+        "; Secure"
+    } else {
+        ""
+    };
+    let cookie = format!(
+        "{STATUS_THEME_COOKIE}={}; Path=/; HttpOnly; SameSite=Lax; Max-Age={STATUS_THEME_MAX_AGE_SECONDS}{secure}",
+        theme.as_str()
+    );
+    let mut response = Redirect::to(&format!("/status/{slug}")).into_response();
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        cookie
+            .parse()
+            .expect("theme cookie contains valid header characters"),
+    );
+    response
 }
 
 fn overall_status(monitors: &[PublicStatusMonitor]) -> (&'static str, &'static str) {
@@ -452,6 +552,31 @@ fn render_public_monitor(monitor: &PublicStatusMonitor) -> String {
     )
 }
 
+fn render_theme_selector(slug: &str, current: StatusTheme) -> String {
+    let options = StatusTheme::ALL
+        .into_iter()
+        .map(|theme| {
+            let selected = if theme == current { " selected" } else { "" };
+            format!(
+                "<option value=\"{}\"{}>{}</option>",
+                theme.as_str(),
+                selected,
+                theme.label()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("");
+    format!(
+        r#"<form class="theme-selector" method="post" action="/status/{}/theme">
+  <label for="status-theme">Theme</label>
+  <select id="status-theme" name="theme">{}</select>
+  <button type="submit">Apply</button>
+</form>"#,
+        escape_html(slug),
+        options,
+    )
+}
+
 fn render_public_page(page: &PublicStatusPage) -> String {
     let (overall_text, overall_class) = overall_status(&page.monitors);
     let description = page
@@ -471,52 +596,61 @@ fn render_public_page(page: &PublicStatusPage) -> String {
     };
     format!(
         r#"<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="{}">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>{} · Service status</title>
 <style>
-:root {{ color-scheme: light; --ink:#102a2d; --paper:#f3f0e7; --accent:#0d6b5c; --line:#c8d2ca; }}
+:root {{ color-scheme:light; --ink:#102a2d; --paper:#f3f0e7; --accent:#0d6b5c; --on-accent:#ffffff; --line:#c8d2ca; --muted:#526264; --panel:#ffffff; --warning:#a96d14; --up:#217a55; --down:#b83c36; --up-bg:#d8ecdf; --up-ink:#175c3b; --down-bg:#f5dcd8; --down-ink:#8e2f2a; --warning-bg:#f4e8cd; --warning-ink:#77500f; --neutral-bg:#e2e7e2; --timeline-up:#217a55; --timeline-down:#c6534c; --no-data-a:#e2e5e1; --no-data-b:#c8ceca; --focus:#9c4a00; --stripe-warning:#e6a94a; --stripe-down:#c6534c; }}
+:root[data-theme="dark"] {{ color-scheme:dark; --ink:#e7efea; --paper:#111a1d; --accent:#6fd3b5; --on-accent:#102a2d; --line:#3c4b4d; --muted:#a8b8b5; --panel:#1b292c; --warning:#e0aa55; --up:#6fd3a5; --down:#ff8f87; --up-bg:#173d32; --up-ink:#a9e7cd; --down-bg:#4a2324; --down-ink:#ffb4ae; --warning-bg:#44351d; --warning-ink:#f0d59d; --neutral-bg:#2b383b; --timeline-up:#6fd3a5; --timeline-down:#ff8f87; --no-data-a:#1d292c; --no-data-b:#415054; --focus:#ffd166; --stripe-warning:#e0aa55; --stripe-down:#ff8f87; }}
+:root[data-theme="oled"] {{ color-scheme:dark; --ink:#f2f5f3; --paper:#000000; --accent:#70e1bd; --on-accent:#000000; --line:#2d3b38; --muted:#b5c2bd; --panel:#000000; --warning:#f0bd65; --up:#70e1bd; --down:#ff9a93; --up-bg:#00281d; --up-ink:#a8f0d7; --down-bg:#350000; --down-ink:#ffb3ae; --warning-bg:#302200; --warning-ink:#f5d98e; --neutral-bg:#101010; --timeline-up:#70e1bd; --timeline-down:#ff9a93; --no-data-a:#050505; --no-data-b:#2d3b38; --focus:#ffd166; --stripe-warning:#f0bd65; --stripe-down:#ff9a93; }}
+@media (prefers-color-scheme:dark) {{ :root[data-theme="auto"] {{ color-scheme:dark; --ink:#e7efea; --paper:#111a1d; --accent:#6fd3b5; --on-accent:#102a2d; --line:#3c4b4d; --muted:#a8b8b5; --panel:#1b292c; --warning:#e0aa55; --up:#6fd3a5; --down:#ff8f87; --up-bg:#173d32; --up-ink:#a9e7cd; --down-bg:#4a2324; --down-ink:#ffb4ae; --warning-bg:#44351d; --warning-ink:#f0d59d; --neutral-bg:#2b383b; --timeline-up:#6fd3a5; --timeline-down:#ff8f87; --no-data-a:#1d292c; --no-data-b:#415054; --focus:#ffd166; --stripe-warning:#e0aa55; --stripe-down:#ff8f87; }} }}
 * {{ box-sizing:border-box; }}
 body {{ margin:0; background:var(--paper); color:var(--ink); font-family:"Avenir Next","Segoe UI",sans-serif; line-height:1.5; }}
-body::before {{ content:""; display:block; height:8px; background:linear-gradient(90deg,#0d6b5c 0 65%,#e6a94a 65% 82%,#c6534c 82%); }}
+body::before {{ content:""; display:block; height:8px; background:linear-gradient(90deg,var(--accent) 0 65%,var(--stripe-warning) 65% 82%,var(--stripe-down) 82%); }}
+a {{ color:var(--accent); }}
+a:focus-visible,button:focus-visible,select:focus-visible,summary:focus-visible {{ outline:3px solid var(--focus); outline-offset:4px; }}
 main {{ width:min(1080px,calc(100% - 40px)); margin:0 auto; padding:64px 0; }}
 header {{ display:grid; grid-template-columns:1.4fr 1fr; gap:48px; align-items:end; padding-bottom:48px; border-bottom:1px solid var(--line); }}
 .eyebrow {{ margin:0 0 16px; color:var(--accent); font-size:.75rem; font-weight:800; letter-spacing:.18em; text-transform:uppercase; }}
 h1 {{ margin:0; max-width:12ch; font-family:"Iowan Old Style","Palatino Linotype",serif; font-size:clamp(3rem,8vw,6.8rem); font-weight:500; line-height:.92; letter-spacing:-.055em; overflow-wrap:anywhere; }}
-.lede {{ max-width:56ch; color:#405658; font-size:1.05rem; }}
-.overall {{ padding:28px; border:1px solid var(--line); border-radius:2px 28px 2px 2px; background:rgba(255,255,255,.45); }}
-.overall span {{ display:block; margin-bottom:8px; color:#526264; font-size:.75rem; font-weight:700; letter-spacing:.12em; text-transform:uppercase; }}
+.lede {{ max-width:56ch; color:var(--muted); font-size:1.05rem; }}
+.overall {{ padding:28px; border:1px solid var(--line); border-radius:2px 28px 2px 2px; background:var(--panel); }}
+.overall span {{ display:block; margin-bottom:8px; color:var(--muted); font-size:.75rem; font-weight:700; letter-spacing:.12em; text-transform:uppercase; }}
 .overall strong {{ font-size:1.35rem; line-height:1.2; }}
-.overall.operational {{ border-left:6px solid #217a55; }} .overall.outage {{ border-left:6px solid #b83c36; }}
-.overall.degraded,.overall.maintenance {{ border-left:6px solid #a96d14; }}
+.overall.operational {{ border-left:6px solid var(--up); }} .overall.outage {{ border-left:6px solid var(--down); }}
+.overall.degraded,.overall.maintenance {{ border-left:6px solid var(--warning); }}
+.theme-selector {{ display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin-top:24px; padding:16px; border:1px solid var(--line); background:var(--panel); }}
+.theme-selector label {{ font-size:.8rem; font-weight:800; letter-spacing:.08em; text-transform:uppercase; }}
+.theme-selector select {{ padding:8px 32px 8px 10px; border:1px solid var(--line); border-radius:4px; background:var(--paper); color:var(--ink); font:inherit; }}
+.theme-selector button {{ padding:8px 14px; border:1px solid var(--accent); border-radius:4px; background:var(--accent); color:var(--on-accent); cursor:pointer; font:inherit; font-weight:750; }}
 section {{ padding-top:36px; }}
 .section-heading {{ display:flex; justify-content:space-between; gap:16px; align-items:baseline; margin-bottom:16px; }}
 .section-heading h2 {{ margin:0; font-size:.8rem; letter-spacing:.14em; text-transform:uppercase; }}
-.section-heading span {{ color:#617072; font-size:.85rem; }}
+.section-heading span {{ color:var(--muted); font-size:.85rem; }}
 ul {{ margin:0; padding:0; list-style:none; border-top:1px solid var(--line); }}
 .monitor-row {{ display:grid; grid-template-columns:1fr auto; align-items:center; gap:20px 24px; padding:24px 4px; border-bottom:1px solid var(--line); }}
 .monitor-row h2 {{ display:inline; margin:0 16px 0 0; font-size:1.05rem; overflow-wrap:anywhere; }}
-.state {{ display:inline-block; padding:3px 9px; border-radius:99px; background:#e2e7e2; font-size:.7rem; font-weight:800; letter-spacing:.08em; text-transform:uppercase; }}
-.state.up {{ background:#d8ecdf; color:#175c3b; }} .state.down {{ background:#f5dcd8; color:#8e2f2a; }}
-.state.degraded,.state.maintenance {{ background:#f4e8cd; color:#77500f; }}
+.state {{ display:inline-block; padding:3px 9px; border-radius:99px; background:var(--neutral-bg); color:var(--ink); font-size:.7rem; font-weight:800; letter-spacing:.08em; text-transform:uppercase; }}
+.state.up {{ background:var(--up-bg); color:var(--up-ink); }} .state.down {{ background:var(--down-bg); color:var(--down-ink); }}
+.state.degraded,.state.maintenance {{ background:var(--warning-bg); color:var(--warning-ink); }}
 .uptime {{ margin:0; text-align:right; white-space:nowrap; }} .uptime strong {{ display:block; font-size:1.25rem; font-variant-numeric:tabular-nums; }}
-.uptime span {{ color:#617072; font-size:.75rem; }}
+.uptime span {{ color:var(--muted); font-size:.75rem; }}
 .monitor-timeline {{ grid-column:1/-1; min-width:0; }}
-.timeline-meta {{ display:flex; justify-content:space-between; gap:16px; margin-bottom:8px; color:#617072; font-size:.72rem; }}
+.timeline-meta {{ display:flex; justify-content:space-between; gap:16px; margin-bottom:8px; color:var(--muted); font-size:.72rem; }}
 .timeline-scroll {{ overflow-x:auto; padding-bottom:4px; }}
 .timeline {{ display:grid; grid-template-columns:repeat(90,minmax(0,1fr)); gap:2px; min-width:720px; height:32px; }}
-.timeline-bucket {{ display:block; min-width:0; border-radius:1px; background:#d8ecdf; }}
-.timeline-bucket.down {{ background:#c6534c; }}
-.timeline-bucket.no-data {{ background:repeating-linear-gradient(135deg,#e2e5e1 0 3px,#c8ceca 3px 5px); }}
-.timeline-details {{ margin-top:8px; color:#526264; font-size:.75rem; }}
+.timeline-bucket {{ display:block; min-width:0; border-radius:1px; background:var(--timeline-up); }}
+.timeline-bucket.down {{ background:var(--timeline-down); }}
+.timeline-bucket.no-data {{ background:repeating-linear-gradient(135deg,var(--no-data-a) 0 3px,var(--no-data-b) 3px 5px); }}
+.timeline-details {{ margin-top:8px; color:var(--muted); font-size:.75rem; }}
 .timeline-details summary {{ width:fit-content; cursor:pointer; color:var(--accent); font-weight:700; }}
 .timeline-details p {{ max-width:85ch; }}
 .timeline-text {{ max-height:320px; overflow:auto; padding-left:24px; border:0; columns:2; column-gap:32px; font-variant-numeric:tabular-nums; }}
 .timeline-text li {{ break-inside:avoid; margin-bottom:4px; }}
-.empty {{ padding:32px 0; color:#617072; border-bottom:1px solid var(--line); }}
-footer {{ display:flex; justify-content:space-between; gap:16px; margin-top:48px; color:#617072; font-size:.75rem; }}
+.empty {{ padding:32px 0; color:var(--muted); border-bottom:1px solid var(--line); }}
+footer {{ display:flex; justify-content:space-between; gap:16px; margin-top:48px; color:var(--muted); font-size:.75rem; }}
 code {{ overflow-wrap:anywhere; }}
 @media (max-width:700px) {{ main {{ padding:36px 0; }} header {{ grid-template-columns:1fr; gap:28px; }} .monitor-row {{ grid-template-columns:1fr; align-items:start; }} .uptime {{ text-align:left; }} .timeline-meta {{ flex-direction:column; gap:4px; }} .timeline-text {{ columns:1; }} }}
 </style>
@@ -526,14 +660,17 @@ code {{ overflow-wrap:anywhere; }}
 <div><p class="eyebrow">Live service status</p><h1>{}</h1>{}</div>
 <div class="overall {}"><span>Current status</span><strong>{}</strong></div>
 </header>
+{}
 <section aria-labelledby="monitors-heading"><div class="section-heading"><h2 id="monitors-heading">Monitored services</h2><span>24-hour uptime</span></div><ul>{}</ul></section>
 <footer><span>Powered by Illuin</span><code>/status/{}</code></footer>
 </main></body></html>"#,
+        page.theme.as_str(),
         escape_html(&page.name),
         escape_html(&page.name),
         description,
         overall_class,
         overall_text,
+        render_theme_selector(&page.slug, page.theme),
         monitors,
         escape_html(&page.slug),
     )
@@ -950,7 +1087,10 @@ mod tests {
         let draft = StatusPage::new("Draft".to_string(), "draft".to_string(), None, false);
         storage.create_status_page(&draft, &[]).await.unwrap();
 
-        let public = build_public_page(&state, "public").await.unwrap().unwrap();
+        let public = build_public_page(&state, "public", StatusTheme::Auto)
+            .await
+            .unwrap()
+            .unwrap();
         let public_json = serde_json::to_value(&public).unwrap();
         let monitor_fields = public_json["monitors"][0].as_object().unwrap();
         assert_eq!(monitor_fields.len(), 4);
@@ -1031,6 +1171,7 @@ mod tests {
             name: "Status <script>alert(1)</script>".to_string(),
             slug: "public".to_string(),
             description: None,
+            theme: StatusTheme::Auto,
             monitors: vec![PublicStatusMonitor {
                 name: "API <img src=x onerror=alert(1)>".to_string(),
                 state: MonitorState::Up,
@@ -1065,6 +1206,189 @@ mod tests {
         assert!(html.contains("API &lt;img src=x onerror=alert(1)&gt;"));
         assert!(!html.contains("<script>alert"));
         assert!(!html.contains("<img src=x"));
+    }
+
+    #[test]
+    fn all_theme_attributes_are_embedded_and_external_free() {
+        for theme in StatusTheme::ALL {
+            let html = render_public_page(&PublicStatusPage {
+                name: "Status".to_string(),
+                slug: "public".to_string(),
+                description: None,
+                theme,
+                monitors: Vec::new(),
+            });
+            assert!(html.contains(&format!("data-theme=\"{}\"", theme.as_str())));
+            assert!(html.contains(&format!("<option value=\"{}\" selected>", theme.as_str())));
+            assert_eq!(html.matches("<option value=").count(), 4);
+            assert!(html.contains("@media (prefers-color-scheme:dark)"));
+            assert!(html.contains(":root[data-theme=\"dark\"]"));
+            assert!(html.contains(":root[data-theme=\"oled\"]"));
+            assert!(html.contains("--paper:#000000"));
+            assert!(html.contains("--panel:#000000"));
+            assert!(html.contains("outline:3px solid var(--focus)"));
+            assert!(!html.contains("<script"));
+            assert!(!html.contains("<link"));
+            assert!(!html.contains("@import"));
+            assert!(!html.contains("url("));
+            assert!(!html.contains("https://"));
+            assert!(!html.contains("http://"));
+        }
+    }
+
+    #[test]
+    fn theme_palettes_meet_text_and_status_contrast_thresholds() {
+        fn luminance(hex: &str) -> f64 {
+            let channels = [1, 3, 5].map(|index| {
+                let value = u8::from_str_radix(&hex[index..index + 2], 16).unwrap() as f64 / 255.0;
+                if value <= 0.04045 {
+                    value / 12.92
+                } else {
+                    ((value + 0.055) / 1.055).powf(2.4)
+                }
+            });
+            0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+        }
+        fn contrast(first: &str, second: &str) -> f64 {
+            let first = luminance(first);
+            let second = luminance(second);
+            let (lighter, darker) = if first >= second {
+                (first, second)
+            } else {
+                (second, first)
+            };
+            (lighter + 0.05) / (darker + 0.05)
+        }
+
+        for (ink, paper, muted, accent, on_accent) in [
+            ("#102a2d", "#f3f0e7", "#526264", "#0d6b5c", "#ffffff"),
+            ("#e7efea", "#111a1d", "#a8b8b5", "#6fd3b5", "#102a2d"),
+            ("#f2f5f3", "#000000", "#b5c2bd", "#70e1bd", "#000000"),
+        ] {
+            assert!(contrast(ink, paper) >= 7.0);
+            assert!(contrast(muted, paper) >= 4.5);
+            assert!(contrast(accent, paper) >= 4.5);
+            assert!(contrast(on_accent, accent) >= 4.5);
+        }
+        for (foreground, background) in [
+            ("#175c3b", "#d8ecdf"),
+            ("#8e2f2a", "#f5dcd8"),
+            ("#77500f", "#f4e8cd"),
+            ("#a9e7cd", "#173d32"),
+            ("#ffb4ae", "#4a2324"),
+            ("#f0d59d", "#44351d"),
+            ("#a8f0d7", "#00281d"),
+            ("#ffb3ae", "#350000"),
+            ("#f5d98e", "#302200"),
+        ] {
+            assert!(contrast(foreground, background) >= 4.5);
+        }
+    }
+
+    #[tokio::test]
+    async fn visitor_theme_override_persists_without_authentication() {
+        let (mut state, storage) = test_state().await;
+        state.auth.secure_cookies = true;
+        let page = StatusPage::new("Public".to_string(), "public".to_string(), None, true);
+        storage.create_status_page(&page, &[]).await.unwrap();
+        let draft = StatusPage::new("Draft".to_string(), "draft".to_string(), None, false);
+        storage.create_status_page(&draft, &[]).await.unwrap();
+        let app = build_router(state);
+
+        let response = app
+            .clone()
+            .oneshot(Request::get("/status/public").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap()
+            .contains("form-action 'self'"));
+        assert!(response_body(response)
+            .await
+            .contains("data-theme=\"auto\""));
+
+        for theme in ["light", "dark", "oled", "auto"] {
+            let response = app
+                .clone()
+                .oneshot(request(
+                    Method::POST,
+                    "/status/public/theme",
+                    format!("theme={theme}"),
+                    "application/x-www-form-urlencoded",
+                ))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            assert_eq!(response.headers()[header::LOCATION], "/status/public");
+            let set_cookie = response.headers()[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .to_string();
+            assert!(set_cookie.contains(&format!("{STATUS_THEME_COOKIE}={theme}")));
+            assert!(set_cookie.contains("Path=/"));
+            assert!(set_cookie.contains("HttpOnly"));
+            assert!(set_cookie.contains("SameSite=Lax"));
+            assert!(set_cookie.contains("Max-Age=31536000"));
+            assert!(set_cookie.contains("Secure"));
+            let cookie = set_cookie.split(';').next().unwrap().to_string();
+
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::get("/status/public")
+                        .header(header::COOKIE, cookie)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let html = response_body(response).await;
+            assert!(html.contains(&format!("data-theme=\"{theme}\"")));
+            assert!(html.contains(&format!("<option value=\"{theme}\" selected>")));
+        }
+
+        let response = app
+            .clone()
+            .oneshot(request(
+                Method::POST,
+                "/status/public/theme",
+                "theme=blue".to_string(),
+                "application/x-www-form-urlencoded",
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(response.headers().get(header::SET_COOKIE).is_none());
+
+        for uri in ["/status/draft/theme", "/status/unknown/theme"] {
+            let response = app
+                .clone()
+                .oneshot(request(
+                    Method::POST,
+                    uri,
+                    "theme=dark".to_string(),
+                    "application/x-www-form-urlencoded",
+                ))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        }
+
+        let response = app
+            .oneshot(
+                Request::get("/status/public")
+                    .header(header::COOKIE, "illuin_status_theme=invalid")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(response_body(response)
+            .await
+            .contains("data-theme=\"auto\""));
     }
 
     #[tokio::test]
