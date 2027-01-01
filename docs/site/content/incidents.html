@@ -1,0 +1,14 @@
+<h1>Incidents, state, and retention</h1>
+<h2 id="states">States and anti-false-positives</h2>
+<p>Monitors report <code>up</code>, <code>down</code>, <code>degraded</code>, or <code>maintenance</code>; a disabled monitor is presented as paused. Configured retries and timeouts are applied before transitions. The state machine deduplicates incidents instead of creating one for every failed check, and successful recovery resolves the current incident.</p>
+<p>Degraded results, such as an approaching TLS expiration, follow the configured escalation threshold. Maintenance suppresses normal check/notification processing and restores the saved prior state when the window ends.</p>
+<h2 id="acknowledgement">Acknowledgement</h2>
+<p>Acknowledging an ongoing incident stops reminders without resolving it. Repeating the acknowledgement is idempotent. Acknowledging an already resolved incident returns a conflict, and an unknown ID returns not found.</p>
+<pre><code>POST /api/incidents/&lt;incident-id&gt;/acknowledge</code></pre>
+<h2 id="retention">Retention and hourly aggregates</h2>
+<p>Retention defaults to 90 days and is configurable with <code>database.retention_days</code> or restored <code>app_settings</code>. Before old raw checks are purged, Illuin writes hourly aggregates containing total/successful checks, downtime, latency sample count, and average latency. Uptime and timeline calculations can therefore retain historical evidence after raw-check retention.</p>
+<p>Public no-data is not treated as healthy. Private uptime with zero checks and public metrics with no usable evidence are represented distinctly; public JSON metrics use <code>null</code> for a period with zero checks.</p>
+<h2 id="latency">Latency summaries</h2>
+<p>REST and dashboard latency summaries support 24, 168, 720, and 2160 hours (24 hours, 7 days, 30 days, and 90 days). Percentiles use nearest-rank p50/p95 over successful raw samples plus eligible hourly averages. Unsupported periods return <code>400</code>.</p>
+<h2 id="limits">Current limits</h2>
+<p>SQLite is a single-writer embedded backend. Multiple active instances, leader election, Postgres, and high availability are M2-scope and are not part of this M1 guide.</p>

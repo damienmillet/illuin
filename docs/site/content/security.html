@@ -1,0 +1,22 @@
+<h1>Security guidance</h1>
+<h2 id="tokens">Tokens and sessions</h2>
+<ul>
+  <li>Generate independent long random values for admin, scoped API, MCP, and push credentials. Do not reuse one credential across trust boundaries.</li>
+  <li>Store secrets in a secret manager or root-readable environment file. The deployment environment file uses mode <code>0600</code>; never commit it.</li>
+  <li>Keep tokens out of URLs, documentation, screenshots, CI logs, and command-line history. Raw API/push tokens are shown only when created or rotated.</li>
+  <li>Revoke scoped API tokens when no longer needed. Rotate push tokens after recovery or suspected disclosure.</li>
+  <li>Use owner-only user/token administration and the least-privileged admin/viewer/read/write role for each caller.</li>
+</ul>
+<h2 id="credentials">Monitor and notification credentials</h2>
+<p>HTTP basic-auth passwords, custom headers, webhook URLs, SMTP credentials, and Telegram tokens can all grant access to external systems. Restrict configuration-file and environment-file permissions, use TLS for delivery, and rely on Illuin's response/log redaction without treating it as a substitute for secret hygiene.</p>
+<p>JSON backup removes these credentials, but restored monitors need them reconfigured. Do not place real values in backup files to work around that boundary.</p>
+<h2 id="https">HTTPS and network exposure</h2>
+<p>Use HTTPS through a correctly configured reverse proxy for any non-loopback deployment. Set <code>ILLUIN_SECURE_COOKIES=1</code> so session cookies carry <code>Secure</code>. Restrict dashboard, REST, and MCP network access to intended clients; configure MCP allowed Host values and Origins for remote agents.</p>
+<p>Grant ICMP only the required raw-socket capability and avoid running the whole service as root when a narrower capability works.</p>
+<h2 id="public">Public pages, badges, and metrics</h2>
+<p>Publishing a status page intentionally exposes its selected monitor names, states, uptime, and timelines anonymously. Review associations before setting <code>public = true</code>. Draft pages and private badge/metric requests return <code>404</code>, but published responses are cacheable for 30 seconds with stale-while-revalidate for 60 seconds; allow for that when unpublishing urgent information.</p>
+<p>Public theme selection is a non-sensitive cookie preference. It does not authenticate or authorize any other action.</p>
+<h2 id="setup">Setup mode and recovery</h2>
+<p>No-user installations are intentionally unprotected in setup mode. Create the first owner before exposing the service. A JSON-restored database has no users, sessions, or tokens and must be secured before it is reachable by untrusted clients.</p>
+<h2 id="backups">Backup files</h2>
+<p>Secret-free JSON still contains internal hostnames, monitor names, groups, topology, incidents, and history. Encrypt it at rest, restrict read access, retain it according to policy, and verify restores in an isolated empty database. Keep a protected stopped-service SQLite copy for full disaster recovery; neither format is a substitute for access control.</p>

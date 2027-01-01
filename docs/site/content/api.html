@@ -1,0 +1,31 @@
+<h1>REST API and scopes</h1>
+<h2 id="auth">Authentication and authorization</h2>
+<p>Operational endpoints accept a dashboard session or Bearer credential. The legacy <code>ILLUIN_ADMIN_TOKEN</code> is an owner credential. Authenticated forbidden actions return <code>403</code>; missing, unknown, or revoked credentials return <code>401</code>.</p>
+<p>When users exist, anonymous API access is rejected. With no admin token and no users, legacy operational access remains available, but user/token management stays forbidden. Push heartbeats keep their dedicated token authentication.</p>
+<h2 id="scopes">Scoped API tokens</h2>
+<table>
+<thead><tr><th>Credential</th><th>Operational reads</th><th>Operational writes</th><th>User/token administration</th></tr></thead>
+<tbody>
+<tr><td>Owner session or admin token</td><td>Yes</td><td>Yes</td><td>Yes</td></tr>
+<tr><td>Admin session</td><td>Yes</td><td>Yes</td><td>No</td></tr>
+<tr><td>Viewer session or read token</td><td>Yes</td><td>No — <code>403</code></td><td>No</td></tr>
+<tr><td>Write token</td><td>Yes</td><td>Yes</td><td>No — <code>403</code></td></tr>
+</tbody>
+</table>
+<p>Owners create tokens with <code>POST /api/tokens</code> and a JSON body such as <code>{"name":"CI","scope":"read"}</code> or <code>"write"</code>. <code>GET /api/tokens</code> lists metadata and <code>DELETE /api/tokens/{id}</code> revokes a token. Raw tokens are returned only once; only SHA-256 hashes are stored and compared in constant time.</p>
+<h2 id="resources">Main resources</h2>
+<table>
+<thead><tr><th>Resource</th><th>Endpoints</th></tr></thead>
+<tbody>
+<tr><td>Monitors</td><td><code>GET/POST /api/monitors</code>; <code>GET/PUT/DELETE /api/monitors/{id}</code>; pause, resume, check, latency, and push-token rotation subresources.</td></tr>
+<tr><td>Maintenance</td><td><code>GET/POST /api/maintenance</code>; <code>GET/PUT/DELETE /api/maintenance/{id}</code>.</td></tr>
+<tr><td>Incidents</td><td><code>GET /api/incidents</code>, <code>GET /api/incidents/{id}</code>, and <code>POST /api/incidents/{id}/acknowledge</code>.</td></tr>
+<tr><td>Status pages</td><td><code>GET/POST /api/status-pages</code>; <code>GET/PUT/DELETE /api/status-pages/{id}</code>.</td></tr>
+<tr><td>Status and notifications</td><td><code>GET /api/status</code> and <code>POST /api/notifications/test</code>.</td></tr>
+<tr><td>Administration</td><td>Owner-only <code>/api/tokens</code> and <code>/api/users</code> routes.</td></tr>
+</tbody>
+</table>
+<h2 id="filters">Monitor filters</h2>
+<p><code>q</code> is a trimmed Unicode-lowercase literal substring over name, group, and tags; <code>%</code> and <code>_</code> have no wildcard meaning. <code>group</code> is exact and case-sensitive. REST <code>group=</code> selects ungrouped monitors; the dashboard uses <code>__ungrouped__</code>. <code>status</code> supports the documented operational states, and paused takes precedence over persisted state.</p>
+<h2 id="errors">Validation and health</h2>
+<p>Invalid monitor/page/maintenance input returns <code>400</code>, duplicate slugs return <code>409</code>, and unknown IDs return <code>404</code>. Unknown API routes return a JSON <code>404</code>. <code>GET /healthz</code> and <code>GET /readyz</code> remain health endpoints. Automated OpenAPI reference generation is outside this M1 documentation scope.</p>

@@ -1,0 +1,31 @@
+<h1>CLI reference</h1>
+<h2 id="serve">Serve</h2>
+<pre><code>illuin
+illuin serve --host 127.0.0.1 --port 8080 \
+  --config /etc/illuin/illuin.toml --database /var/lib/illuin/illuin.db</code></pre>
+<p><code>--host</code>/<code>ILLUIN_HOST</code>, <code>--port</code>/<code>ILLUIN_PORT</code>, and <code>--database</code>/<code>ILLUIN_DATABASE</code> override file configuration. Explicit flags and environment variables also override restored server settings.</p>
+<h2 id="check">One-shot CI checks</h2>
+<pre><code>illuin check --config illuin.toml --database illuin.db
+illuin check --id &lt;monitor-uuid&gt; --name "Website" --json</code></pre>
+<p>With no ID/name filters, all monitors run once through the normal checker, retry, timeout, state-machine, and persistence path without starting the scheduler or binding a server port. Repeated IDs and exact case-sensitive names form a union. Empty selection and usage/configuration errors are failures.</p>
+<table>
+<thead><tr><th>Exit</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td>0</td><td>Every selected check is operational.</td></tr>
+<tr><td>1</td><td>At least one selected check is down or failed.</td></tr>
+<tr><td>2</td><td>Usage, configuration, or empty-selection error.</td></tr>
+</tbody>
+</table>
+<p>JSON contains name, state, latency, and categorical error only; raw checker errors, URLs, credentials, and sensitive headers are omitted.</p>
+<h2 id="doctor">Doctor</h2>
+<pre><code>illuin doctor --config illuin.toml --database illuin.db --json</code></pre>
+<p>Doctor reports <code>pass</code>, <code>fail</code>, or <code>skip</code> for configuration, SQLite, DNS, IPv6, ICMP, and bind-port probes, with actionable remediation. It does not migrate/create/rewrite the database, rewrite configuration, or send notifications. Exit 0 means no required failure, 1 means a diagnostic failed, and 2 means invalid invocation. Sensitive values are redacted.</p>
+<h2 id="users">Users and backup</h2>
+<p>Use <code>illuin user add|list|set-role|remove</code> for accounts and <code>illuin backup export|restore</code> for versioned JSON. See <a href="roles.html">Roles</a> and <a href="backup-restore.html">Backup and restore</a>.</p>
+<h2 id="service">Linux service management</h2>
+<ul>
+  <li><code>sudo illuin install</code> installs the binary, user, directories, capabilities, and systemd unit.</li>
+  <li><code>sudo illuin upgrade</code> downloads the appropriate release, backs up the old binary, and restarts the service; <code>--version</code> and <code>--no-restart</code> are available.</li>
+  <li><code>sudo illuin uninstall</code> preserves configuration/data by default; <code>--purge</code> also removes them and <code>--yes</code> skips confirmation.</li>
+</ul>
+<p>Use <code>illuin --help</code> or <code>illuin &lt;command&gt; --help</code> for the exact options supported by the installed binary.</p>

@@ -1,0 +1,40 @@
+<h1>Configuration</h1>
+<p>Illuin loads TOML at startup and validates it before serving. Invalid configuration is rejected with a list of errors rather than being silently ignored.</p>
+<h2 id="example">Minimal example</h2>
+<pre><code>[server]
+host = "127.0.0.1"
+port = 8080
+
+[database]
+path = "/var/lib/illuin/illuin.db"
+retention_days = 90
+
+[reminders]
+interval_seconds = 300
+
+[[monitors]]
+name = "Website"
+type = "http"
+url = "https://example.com/health"
+interval_seconds = 60
+timeout_seconds = 10
+retries = 3
+enabled = true
+group = "production"
+tags = ["public", "eu"]</code></pre>
+<p>See <a href="monitors.html">Monitors</a> for every supported type and <a href="notifications.html">Notifications</a> for channel configuration.</p>
+<h2 id="precedence">Flags, environment, restored settings, and TOML</h2>
+<table>
+<thead><tr><th>Setting</th><th>Precedence</th></tr></thead>
+<tbody>
+<tr><td>Server host/port</td><td>Explicit CLI flag, then <code>ILLUIN_HOST</code>/<code>ILLUIN_PORT</code>, then restored <code>app_settings</code>, then TOML, then defaults.</td></tr>
+<tr><td>Database path</td><td><code>--database</code>, then <code>ILLUIN_DATABASE</code>, then TOML, then <code>illuin.db</code>. Database paths are not restored from JSON backup.</td></tr>
+<tr><td>Retention/reminders</td><td>Restored <code>app_settings</code> when present, otherwise TOML or defaults.</td></tr>
+</tbody>
+</table>
+<p>The normal defaults are host <code>127.0.0.1</code>, port <code>8080</code>, retention 90 days, and reminder interval 300 seconds.</p>
+<h2 id="synchronization">Startup synchronization</h2>
+<p>Configured monitors are created or updated by stable ID, or by name when no ID is supplied. Monitors created only through the API are preserved. Configured maintenance windows are reconciled more strictly: existing windows absent from the TOML configuration are deleted during that synchronization. Review the configuration before restarting.</p>
+<p>Groups and tags are literal metadata. Dashboard and REST search uses trimmed Unicode-lowercase substring matching over name, group, and tags; <code>%</code> and <code>_</code> are not wildcards. Group filters are exact and case-sensitive.</p>
+<h2 id="secrets">Credentials</h2>
+<p>TOML can reference credential environment variables for SMTP and Telegram. Use a secret manager or a root-readable environment file, not documentation, source control, or command-line history. See <a href="security.html">Security</a>.</p>

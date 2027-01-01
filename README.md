@@ -29,6 +29,17 @@ Self-hosted uptime monitor and status pages in Rust. A single static binary, zer
 - **Anti-false-positives** — retry thresholds, deduplicated alerts
 - **Scheduled maintenance** — one-time, daily, and weekly windows with IANA timezones
 
+## User documentation
+
+The versioned English M1 guide has a reproducible static-site build with navigation and link checking. See the [documentation build guide](docs/README.md) or run `python3 docs/build.py --clean && python3 docs/check_links.py` (Python 3.12, standard library only).
+
+- [Overview](docs/site/content/index.html)
+- [Installation](docs/site/content/installation.html) · [Configuration](docs/site/content/configuration.html) · [Monitors](docs/site/content/monitors.html)
+- [Incidents and retention](docs/site/content/incidents.html) · [Maintenance](docs/site/content/maintenance.html) · [Notifications](docs/site/content/notifications.html)
+- [Status pages and latency](docs/site/content/status-pages.html) · [Roles and sessions](docs/site/content/roles.html)
+- [REST API and scopes](docs/site/content/api.html) · [MCP](docs/site/content/mcp.html)
+- [Backup and restore](docs/site/content/backup-restore.html) · [CLI reference](docs/site/content/cli.html) · [Security](docs/site/content/security.html)
+
 ## Quick Start
 
 ### Linux (x86_64 / ARM64)

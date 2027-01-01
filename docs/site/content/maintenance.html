@@ -1,0 +1,22 @@
+<h1>Maintenance windows</h1>
+<p>Maintenance pauses monitoring without deleting check or incident history. Create and manage windows through TOML, the operational REST API, or runtime synchronization.</p>
+<h2 id="rules">Validation rules</h2>
+<ul>
+  <li>Each window has a non-empty name, RFC 3339 UTC start/end, an IANA timezone, and recurrence <code>none</code>, <code>daily</code>, or <code>weekly</code>.</li>
+  <li>Start must be before end.</li>
+  <li>Exactly one target is required: <code>monitor_id</code> or <code>group</code>, never both or neither.</li>
+  <li>Daily windows cannot exceed 24 hours; weekly windows cannot exceed 7 days.</li>
+  <li>Unknown monitor references and invalid timezones are rejected.</li>
+</ul>
+<pre><code>[[maintenance]]
+name = "Deploy"
+monitor_id = "&lt;monitor-uuid&gt;"
+start = "2027-01-01T00:00:00Z"
+end = "2027-01-01T01:00:00Z"
+recurrence = "none"
+timezone = "UTC"</code></pre>
+<h2 id="behavior">Behavior during a window</h2>
+<p>Active windows suppress checks and notification reconciliation. The previous monitor state is saved and restored afterward. A manual REST check during maintenance returns <code>409 Conflict</code>; MCP returns a tool error and does not persist a result.</p>
+<p>Recurring windows use the configured IANA timezone, including local midnight and daylight-saving transitions. One-time windows exclude their end instant.</p>
+<h2 id="sync">Configuration synchronization</h2>
+<p>At startup, configured maintenance windows are reconciled with stored windows. Existing windows omitted from TOML are deleted by this synchronization. Use explicit IDs for stable references and review the desired state before restarting. JSON backup preserves window IDs, targets, timestamps, recurrence, timezone, and saved maintenance state.</p>

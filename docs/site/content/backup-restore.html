@@ -1,0 +1,29 @@
+<h1>JSON backup and restore</h1>
+<p>The versioned JSON format ports supported non-secret SQLite state. It is not a byte-for-byte database copy and does not port credentials or sessions.</p>
+<h2 id="commands">Export and restore</h2>
+<pre><code>illuin backup export --config /etc/illuin/illuin.toml \
+  --database /var/lib/illuin/illuin.db --output /safe/illuin-backup.json
+
+illuin backup restore --config /etc/illuin/illuin.toml \
+  --database /var/lib/illuin/restored.db --input /safe/illuin-backup.json</code></pre>
+<p>Export refuses a missing database. Restore parses and validates the entire input before creating or migrating the target. It accepts only an empty target and performs all inserts in one SQLite transaction. Any application row, malformed record, unknown field, invalid reference, or unsupported <code>format_version</code> rejects the operation without partial record writes.</p>
+<h2 id="format">Format version 1</h2>
+<p>The document contains <code>settings</code>, <code>monitors</code>, <code>maintenance_windows</code>, <code>maintenance_states</code>, <code>status_pages</code>, <code>incidents</code>, <code>checks</code>, and <code>aggregates</code>. It preserves supported IDs, timestamps, states, groups, tags, associations and display order, check timings, aggregates, and maintenance state.</p>
+<p><code>settings</code> carries retention days, reminder interval, server host, and server port. Restored values are stored in <code>app_settings</code> and applied at startup; explicit flags and environment variables retain priority. Database paths are not included.</p>
+<h2 id="exclusions">Secret and fidelity exclusions</h2>
+<ul>
+  <li>Users, sessions, password hashes, API tokens, push tokens, notification credentials, and notification-delivery history are excluded.</li>
+  <li>Raw check errors, check-detail extras, and incident messages are omitted because they can contain secrets.</li>
+  <li>HTTP basic auth and all headers are omitted. URLs lose userinfo, query strings, and fragments; credential-bearing restore URLs are rejected.</li>
+  <li>TOML is not rewritten. Notification-channel definitions and their secrets must be copied or reconfigured separately.</li>
+</ul>
+<p>Restored monitor configuration remains valid, but required credentials and headers must be supplied again. Push tokens and scoped API tokens must be rotated or recreated.</p>
+<h2 id="recovery">Recovery procedure</h2>
+<ol>
+  <li>Stop the service and preserve a separate SQLite file copy for full operational disaster recovery.</li>
+  <li>Restore JSON into a new empty database and reconfigure TOML notification channels and all required secrets.</li>
+  <li>Create the first owner immediately; the restored database otherwise starts in unprotected setup mode.</li>
+  <li>Rotate push tokens, create scoped API tokens, restart, and run <a href="cli.html">doctor and check</a>.</li>
+  <li>Export the restored database again and compare JSON documents to verify supported IDs, timestamps, associations, checks, aggregates, and settings.</li>
+</ol>
+<p>Treat backup files as sensitive operational data even though credentials are excluded: hostnames, topology, names, and history can still be confidential. Cloud uploads, scheduled backups, non-empty overwrites, and Uptime Kuma import are outside this feature.</p>

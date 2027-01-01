@@ -1,0 +1,25 @@
+<h1>Model Context Protocol (MCP)</h1>
+<p>Illuin exposes a stateless MCP server over Streamable HTTP at <code>POST /mcp</code> on the same server and port as the dashboard and REST API. Every request, including <code>initialize</code> and <code>tools/list</code>, requires a dedicated MCP credential. The admin API token is not accepted.</p>
+<h2 id="tokens">M1 static tokens</h2>
+<ul>
+  <li><code>ILLUIN_MCP_TOKEN</code> grants read-only tools.</li>
+  <li><code>ILLUIN_MCP_WRITE_TOKEN</code> grants read and write tools.</li>
+</ul>
+<p>Use independent, long, random values from a secret manager. A read token receives <code>403</code> for write tools; missing or unknown credentials receive <code>401</code>. Do not put tokens in URLs or logs, and serve remote MCP over HTTPS.</p>
+<pre><code>POST /mcp
+Authorization: Bearer &lt;dedicated-mcp-token&gt;</code></pre>
+<h2 id="tools">Available tools</h2>
+<h3>Read</h3>
+<ul>
+  <li><code>list_monitors</code>, <code>get_monitor</code>, <code>global_status</code></li>
+  <li><code>list_incidents</code>, <code>get_checks</code>, <code>get_uptime</code></li>
+</ul>
+<h3>Write</h3>
+<ul>
+  <li><code>create_monitor</code>, <code>update_monitor</code>, <code>delete_monitor</code></li>
+  <li><code>pause_monitor</code>, <code>resume_monitor</code>, <code>run_check</code></li>
+</ul>
+<p>Manual checks use the same runtime as REST and persist results before responding. During maintenance, MCP returns a tool error without executing or persisting the check.</p>
+<h2 id="redaction">Redaction and network restrictions</h2>
+<p>MCP responses redact basic-auth credentials, custom headers, URL credentials, and matching secret values. For remote agents, configure <code>ILLUIN_MCP_ALLOWED_HOSTS</code> with the expected public Host values to reduce DNS-rebinding risk. If clients send Origin, configure <code>ILLUIN_MCP_ALLOWED_ORIGINS</code> explicitly.</p>
+<div class="note"><strong>M2 scope:</strong> OAuth2/OIDC resource-server behavior is not part of this M1 guide. Use the dedicated static-token contract above for M1 deployments.</div>
