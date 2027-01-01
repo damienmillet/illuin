@@ -16,7 +16,7 @@ Self-hosted uptime monitor and status pages in Rust. A single static binary, zer
 - **Single static binary** — no container, no runtime, just copy and execute
 - **HTTP/HTTPS monitoring** — status code, keyword detection, JSON path assertions
 - **TCP monitoring** — port checks with banner reading
-- **ICMP ping** — multi-packet with loss tolerance
+- **ICMP ping** — multi-packet with loss and optional jitter tolerance
 - **Push/heartbeat monitoring** — inbound cron pings with missed-heartbeat incidents
 - **DNS monitoring** — A, AAAA, CNAME, and TXT resolution with expected-value assertions
 - **TLS certificate monitoring** — chain/hostname validation and configurable expiration alerts
@@ -163,6 +163,7 @@ type = "icmp"
 host = "192.168.1.1"
 packet_count = 3
 loss_tolerance_percent = 30
+jitter_tolerance_ms = 40
 
 [[monitors]]
 name = "Nightly Backup"

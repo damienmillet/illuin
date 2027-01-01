@@ -137,6 +137,7 @@ pub enum IncidentCause {
     JsonAssertion,
     BannerMismatch,
     PacketLoss,
+    Jitter,
     Unknown,
 }
 
@@ -152,6 +153,7 @@ impl fmt::Display for IncidentCause {
             IncidentCause::JsonAssertion => write!(f, "json_assertion"),
             IncidentCause::BannerMismatch => write!(f, "banner_mismatch"),
             IncidentCause::PacketLoss => write!(f, "packet_loss"),
+            IncidentCause::Jitter => write!(f, "jitter"),
             IncidentCause::Unknown => write!(f, "unknown"),
         }
     }
@@ -327,6 +329,7 @@ impl Monitor {
                 host,
                 packet_count,
                 loss_tolerance_percent,
+                ..
             } => {
                 if host.trim().is_empty() {
                     errors.push("ICMP host cannot be empty".to_string());
@@ -473,6 +476,8 @@ pub enum MonitorConfig {
         packet_count: u32,
         #[serde(default = "default_loss_tolerance")]
         loss_tolerance_percent: u8,
+        #[serde(default)]
+        jitter_tolerance_ms: Option<u64>,
     },
     Tls {
         host: String,
@@ -1071,6 +1076,7 @@ mod tests {
             IncidentCause::ConnectionRefused.to_string(),
             "connection_refused"
         );
+        assert_eq!(IncidentCause::Jitter.to_string(), "jitter");
     }
 
     #[test]
@@ -1293,6 +1299,36 @@ mod tests {
         match config {
             MonitorConfig::Push { grace_seconds } => assert_eq!(grace_seconds, 30),
             _ => panic!("Expected Push config"),
+        }
+    }
+
+    #[test]
+    fn test_monitor_config_icmp_jitter_serde() {
+        let legacy: MonitorConfig =
+            serde_json::from_str(r#"{"type":"icmp","host":"192.0.2.1"}"#).unwrap();
+        match legacy {
+            MonitorConfig::Icmp {
+                packet_count,
+                loss_tolerance_percent,
+                jitter_tolerance_ms,
+                ..
+            } => {
+                assert_eq!(packet_count, 3);
+                assert_eq!(loss_tolerance_percent, 0);
+                assert_eq!(jitter_tolerance_ms, None);
+            }
+            _ => panic!("Expected Icmp config"),
+        }
+
+        let config: MonitorConfig =
+            serde_json::from_str(r#"{"type":"icmp","host":"192.0.2.1","jitter_tolerance_ms":25}"#)
+                .unwrap();
+        match config {
+            MonitorConfig::Icmp {
+                jitter_tolerance_ms,
+                ..
+            } => assert_eq!(jitter_tolerance_ms, Some(25)),
+            _ => panic!("Expected Icmp config"),
         }
     }
 

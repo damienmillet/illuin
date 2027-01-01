@@ -51,6 +51,7 @@ type = "icmp"
 host = "192.168.1.1"
 packet_count = 3
 loss_tolerance_percent = 30
+jitter_tolerance_ms = 40
 interval_seconds = 30
 
 [[monitors]]

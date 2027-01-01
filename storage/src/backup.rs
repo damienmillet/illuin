@@ -135,6 +135,8 @@ pub enum BackupMonitorConfig {
         host: String,
         packet_count: u32,
         loss_tolerance_percent: u8,
+        #[serde(default)]
+        jitter_tolerance_ms: Option<u64>,
     },
     Tls {
         host: String,
@@ -498,10 +500,12 @@ impl BackupMonitorConfig {
                 host,
                 packet_count,
                 loss_tolerance_percent,
+                jitter_tolerance_ms,
             } => Self::Icmp {
                 host: host.clone(),
                 packet_count: *packet_count,
                 loss_tolerance_percent: *loss_tolerance_percent,
+                jitter_tolerance_ms: *jitter_tolerance_ms,
             },
             MonitorConfig::Tls {
                 host,
@@ -566,10 +570,12 @@ impl BackupMonitorConfig {
                 host,
                 packet_count,
                 loss_tolerance_percent,
+                jitter_tolerance_ms,
             } => MonitorConfig::Icmp {
                 host: host.clone(),
                 packet_count: *packet_count,
                 loss_tolerance_percent: *loss_tolerance_percent,
+                jitter_tolerance_ms: *jitter_tolerance_ms,
             },
             Self::Tls {
                 host,
@@ -1448,6 +1454,77 @@ mod tests {
         }
         let backup = storage.export_backup().await.unwrap();
         assert_eq!(backup.settings, BackupSettings::default());
+    }
+
+    #[tokio::test]
+    async fn icmp_backup_preserves_jitter_and_accepts_legacy_documents() {
+        let backup = |jitter_tolerance_ms| Backup {
+            format_version: BACKUP_FORMAT_VERSION,
+            settings: BackupSettings::default(),
+            monitors: vec![BackupMonitor {
+                id: id(MONITOR_ID),
+                name: "Gateway".to_string(),
+                monitor_type: MonitorType::Icmp,
+                config: BackupMonitorConfig::Icmp {
+                    host: "192.0.2.1".to_string(),
+                    packet_count: 3,
+                    loss_tolerance_percent: 30,
+                    jitter_tolerance_ms,
+                },
+                interval_seconds: 60,
+                timeout_seconds: 30,
+                retries: 3,
+                enabled: true,
+                state: MonitorState::Up,
+                group: None,
+                tags: Vec::new(),
+                created_at: timestamp("2024-01-01T00:00:00Z"),
+                updated_at: timestamp("2024-01-01T00:00:00Z"),
+            }],
+            maintenance_windows: Vec::new(),
+            maintenance_states: Vec::new(),
+            status_pages: Vec::new(),
+            incidents: Vec::new(),
+            checks: Vec::new(),
+            aggregates: Vec::new(),
+        };
+
+        let mut legacy_json = serde_json::to_value(backup(None)).unwrap();
+        legacy_json["monitors"][0]["config"]
+            .as_object_mut()
+            .unwrap()
+            .remove("jitter_tolerance_ms");
+        let legacy = Backup::from_json(&legacy_json.to_string()).unwrap();
+        legacy.validate().unwrap();
+        let restored = SqliteStorage::new_in_memory().await.unwrap();
+        restored.migrate().await.unwrap();
+        restored.restore_backup(legacy).await.unwrap();
+        let monitors = restored.list_monitors().await.unwrap();
+        assert_eq!(monitors.len(), 1);
+        match &monitors[0].config {
+            MonitorConfig::Icmp {
+                jitter_tolerance_ms,
+                ..
+            } => assert_eq!(*jitter_tolerance_ms, None),
+            _ => panic!("expected ICMP monitor"),
+        }
+
+        let current = backup(Some(25));
+        let decoded = Backup::from_json(&current.to_json().unwrap()).unwrap();
+        decoded.validate().unwrap();
+        assert_eq!(decoded, current);
+        let restored = SqliteStorage::new_in_memory().await.unwrap();
+        restored.migrate().await.unwrap();
+        restored.restore_backup(decoded).await.unwrap();
+        let monitors = restored.list_monitors().await.unwrap();
+        assert_eq!(monitors.len(), 1);
+        match &monitors[0].config {
+            MonitorConfig::Icmp {
+                jitter_tolerance_ms,
+                ..
+            } => assert_eq!(*jitter_tolerance_ms, Some(25)),
+            _ => panic!("expected ICMP monitor"),
+        }
     }
 
     #[test]

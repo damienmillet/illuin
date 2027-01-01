@@ -5,12 +5,14 @@
 <tbody>
 <tr><td>HTTP/HTTPS</td><td>URL, expected status, keyword or inverted keyword, JSON path/expected value, redirect policy, optional basic auth and headers. DNS, connect, TLS, and TTFB timings are collected.</td></tr>
 <tr><td>TCP</td><td>Host, port, optional expected banner, and read timeout.</td></tr>
-<tr><td>ICMP</td><td>Host, packet count, and loss-tolerance percentage. Requires a working system <code>ping</code> and suitable privileges.</td></tr>
+<tr><td>ICMP</td><td>Host, packet count, loss-tolerance percentage, and optional jitter tolerance in milliseconds. Requires a working system <code>ping</code> and suitable privileges.</td></tr>
 <tr><td>TLS</td><td>Host, port, and warning days. Certificate chain/hostname validation fails checks; expiration can produce a degraded result before expiry.</td></tr>
 <tr><td>DNS</td><td>Host, A/AAAA/CNAME/TXT record type, optional expected value, and optional IP:port resolver.</td></tr>
 <tr><td>Push</td><td>Grace period for inbound heartbeats. Missed heartbeats create incidents; each monitor has a dedicated rotatable push token.</td></tr>
 </tbody>
 </table>
+<h2 id="icmp">ICMP loss and jitter</h2>
+<p>Packet-loss tolerance is evaluated independently. When <code>jitter_tolerance_ms</code> is set and at least two packets succeed, the check fails if the difference between the maximum and minimum successful RTT exceeds that threshold; equality passes. Omitting the field disables jitter enforcement, and fewer than two successful samples do not cause a jitter-specific failure.</p>
 <h2 id="http">HTTP assertions and credentials</h2>
 <p>Keyword and JSON assertions are evaluated in addition to the expected HTTP status. Basic-auth passwords and header values are credentials: store them only in the protected configuration and never in public pages, logs, or backup files. JSON backup deliberately removes HTTP auth fields, headers, URL userinfo, query strings, and fragments; reconfigure them after restore.</p>
 <h2 id="push">Push heartbeats</h2>

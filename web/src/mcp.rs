@@ -915,6 +915,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn icmp_monitor_definition_preserves_jitter_tolerance() {
+        let definition: MonitorDefinition = serde_json::from_value(json!({
+            "name": "Gateway",
+            "type": "icmp",
+            "host": "192.0.2.1",
+            "jitter_tolerance_ms": 25
+        }))
+        .unwrap();
+
+        let monitor = definition.into_monitor(Uuid::new_v4());
+        match monitor.config {
+            MonitorConfig::Icmp {
+                jitter_tolerance_ms,
+                ..
+            } => assert_eq!(jitter_tolerance_ms, Some(25)),
+            _ => panic!("expected ICMP config"),
+        }
+    }
+
     fn initialize_body() -> Value {
         json!({
             "jsonrpc": "2.0",
