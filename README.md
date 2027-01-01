@@ -488,6 +488,14 @@ Unknown routes return `404 Not Found`: a JSON body `{"error": "not found", "path
 
 For example, `GET /api/monitors?q=PROD&group=Infra&status=down` returns only matching monitors in the existing response shape. No match returns `200` with `{"monitors":[]}`; omitting all parameters preserves the unfiltered list. The dashboard uses the same semantics at `/?q=...&group=...&status=...`, groups cards by monitor group, and provides an accessible empty-result message. Its group selector uses `__ungrouped__` as a UI alias for the REST `group=` behavior. Query values and monitor metadata are HTML-escaped. Saved filters, custom dashboards, and drag-and-drop reordering remain out of scope.
 
+### Latency charts
+
+The private, session-protected dashboard route `/monitors/{id}/latency?period_hours=24` renders an embedded SVG p50/p95 bar chart and an accessible data table for 24, 168, 720, or 2160 hours (24 hours, 7 days, 30 days, or 90 days). It calls the same Storage summary as `GET /api/monitors/{id}/latency?period_hours=...`; no percentile is recalculated in JavaScript. Empty periods and single-sample/insufficient-data periods have explicit text states. A noscript message explains that no loading script is required because data is embedded in the server response.
+
+Latency REST responses additively include `dns`, `connect`, `tls`, and `ttfb` objects when measured. Each contains `sample_count`, `p50_ms`, and `p95_ms`; missing phases are omitted rather than reported as zero. Detailed phases use raw successful checks only. Hourly aggregates contribute to total latency but do not retain phase timings. The chart omits missing phases and provides the same values in its keyboard-readable table.
+
+The chart uses original server-generated SVG and embedded CSS, with no JavaScript, CDN, external stylesheet, Node build, or third-party plotting asset. Consequently, no additional bundled asset license is required; the original chart code is covered by the repository's [LICENSE](LICENSE).
+
 ### Notification chain tests
 
 `POST /api/notifications/test` sends a real test message through every configured notification channel. To test one channel independently, add its name as a query parameter, for example `POST /api/notifications/test?channel=smtp`. Channel names are their configuration type (`webhook`, `discord`, `slack`, `ntfy`, `smtp`, or `telegram`); identical types are disambiguated in configuration order as `smtp:2`, `smtp:3`, and so on. The endpoint uses the same admin bearer authentication as the other API routes.

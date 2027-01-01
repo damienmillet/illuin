@@ -4,6 +4,7 @@ pub mod api;
 pub mod auth;
 pub mod dashboard;
 pub mod health;
+pub mod latency;
 pub mod mcp;
 pub mod notifications;
 pub mod public_metrics;
@@ -36,6 +37,7 @@ pub struct AppState {
 /// Build the full application router.
 pub fn build_router(state: AppState) -> Router {
     let dashboard = dashboard::routes(state.clone())
+        .merge(latency::routes(state.clone()))
         .merge(status_pages::dashboard_routes(state.clone()))
         .layer(middleware::from_fn_with_state(
             state.clone(),
