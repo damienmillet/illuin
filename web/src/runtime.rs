@@ -197,7 +197,20 @@ impl MonitorRuntime {
         }
         self.start_notifications().await;
         let monitors = self.storage.list_monitors().await?;
+        let ongoing_by_monitor: HashMap<_, _> = self
+            .storage
+            .list_ongoing_incidents()
+            .await?
+            .into_iter()
+            .map(|incident| (incident.monitor_id, incident.id))
+            .collect();
         for monitor in monitors {
+            let state = self.storage.get_monitor_state(monitor.id).await?;
+            self.state_machine.lock().await.restore_state(
+                monitor.id,
+                state.unwrap_or_default(),
+                ongoing_by_monitor.get(&monitor.id).copied(),
+            );
             if !monitor.enabled {
                 continue;
             }
@@ -206,7 +219,6 @@ impl MonitorRuntime {
             {
                 let _ = self.replace_push_token(monitor.id).await?;
             }
-            let state = self.storage.get_monitor_state(monitor.id).await?;
             if matches!(state, Some(MonitorState::Maintenance) | None) {
                 continue;
             }
@@ -897,6 +909,48 @@ mod tests {
 
         runtime.delete_monitor(id).await.unwrap();
         assert_eq!(runtime.active_count().await, 0);
+        runtime.stop().await;
+    }
+
+    #[tokio::test]
+    async fn start_restores_down_state_and_incident_for_recovery() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        storage.migrate().await.unwrap();
+        let storage: Arc<dyn Storage> = Arc::new(storage);
+        let mut monitor = monitor();
+        monitor.id = uuid::Uuid::from_u128(999);
+        monitor.interval_seconds = 3600;
+        monitor.retries = 1;
+        let id = monitor.id;
+        storage.create_monitor(&monitor).await.unwrap();
+        storage
+            .set_monitor_state(id, MonitorState::Down)
+            .await
+            .unwrap();
+        let incident = illuin_core::Incident::new(
+            id,
+            illuin_core::IncidentCause::HttpCode,
+            "Fixture failure".to_string(),
+        );
+        let incident_id = incident.id;
+        storage.create_incident(&incident).await.unwrap();
+
+        let runtime = MonitorRuntime::new(storage.clone());
+        runtime.start().await.unwrap();
+        let result = CheckResult::success(id, 1, CheckDetails::default());
+        process_result(
+            &storage,
+            &runtime.state_machine,
+            &monitor,
+            &result,
+            &runtime.maintenance_lock,
+            &runtime.notifications,
+        )
+        .await
+        .unwrap();
+
+        let restored = storage.get_incident(incident_id).await.unwrap().unwrap();
+        assert!(restored.resolved_at.is_some());
         runtime.stop().await;
     }
 

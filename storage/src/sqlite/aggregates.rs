@@ -1,4 +1,4 @@
-use super::{serde_err, SqliteStorage};
+use super::{parse_stored_timestamp, serde_err, SqliteStorage};
 use illuin_core::{CheckDetails, HourlyAggregate, LatencySummary, RetentionReport, UptimeSummary};
 use jiff::{RoundMode, Timestamp, TimestampRound, Unit};
 use rusqlite::Connection;
@@ -362,9 +362,9 @@ fn incident_from_row(row: &rusqlite::Row) -> rusqlite::Result<IncidentRow> {
     let resolved_at: Option<String> = row.get(2)?;
     Ok(IncidentRow {
         monitor_id,
-        started_at: started_at.parse().map_err(serde_err)?,
+        started_at: parse_stored_timestamp(&started_at).map_err(serde_err)?,
         resolved_at: resolved_at
-            .map(|value| value.parse().map_err(serde_err))
+            .map(|value| parse_stored_timestamp(&value).map_err(serde_err))
             .transpose()?,
     })
 }
