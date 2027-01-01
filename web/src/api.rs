@@ -686,6 +686,25 @@ mod tests {
     use std::{sync::Arc, time::Duration};
     use tower::ServiceExt;
 
+    #[test]
+    fn icmp_create_request_preserves_jitter_tolerance() {
+        let request: CreateMonitorRequest = serde_json::from_value(serde_json::json!({
+            "name": "Gateway",
+            "type": "icmp",
+            "host": "192.0.2.1",
+            "jitter_tolerance_ms": 25
+        }))
+        .unwrap();
+
+        match request.config {
+            MonitorConfig::Icmp {
+                jitter_tolerance_ms,
+                ..
+            } => assert_eq!(jitter_tolerance_ms, Some(25)),
+            _ => panic!("expected ICMP config"),
+        }
+    }
+
     async fn test_app() -> (Router, Arc<SqliteStorage>) {
         let storage = Arc::new(SqliteStorage::new_in_memory().await.unwrap());
         storage.migrate().await.unwrap();
