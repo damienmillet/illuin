@@ -35,3 +35,4 @@ password-hash = { version = "0.5", features = ["getrandom"] }
 async-trait.workspace = true
 rand = "0.10"
 rsa = "0.10"
+roxmltree = "0.20"
