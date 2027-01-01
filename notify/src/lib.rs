@@ -1,5 +1,11 @@
 //! Notification channels for Illuin.
 
+mod smtp;
+mod telegram;
+
+pub use smtp::{SmtpNotifier, SmtpNotifierConfig};
+pub use telegram::{TelegramNotifier, TelegramNotifierConfig};
+
 use async_trait::async_trait;
 use illuin_core::{Incident, Monitor};
 use serde::Serialize;
@@ -12,6 +18,10 @@ pub trait Notifier: Send + Sync {
 
     /// Send a recovery notification.
     async fn notify_recovery(&self, monitor: &Monitor, incident: &Incident) -> anyhow::Result<()>;
+
+    async fn notify_reminder(&self, monitor: &Monitor, incident: &Incident) -> anyhow::Result<()> {
+        self.notify_incident(monitor, incident).await
+    }
 
     /// Send a test notification to verify the channel works.
     async fn send_test(&self) -> anyhow::Result<()>;
@@ -71,7 +81,12 @@ impl Notifier for WebhookNotifier {
             message: "This is a test notification from Illuin".to_string(),
             incident_id: "test".to_string(),
         };
-        self.client.post(&self.url).json(&payload).send().await?;
+        self.client
+            .post(&self.url)
+            .json(&payload)
+            .send()
+            .await?
+            .error_for_status()?;
         Ok(())
     }
 }
@@ -130,7 +145,8 @@ impl Notifier for DiscordNotifier {
             .post(&self.webhook_url)
             .json(&payload)
             .send()
-            .await?;
+            .await?
+            .error_for_status()?;
         Ok(())
     }
 }
@@ -192,7 +208,8 @@ impl Notifier for SlackNotifier {
             .post(&self.webhook_url)
             .json(&payload)
             .send()
-            .await?;
+            .await?
+            .error_for_status()?;
         Ok(())
     }
 }
@@ -244,7 +261,8 @@ impl Notifier for NtfyNotifier {
             .header("Title", "Illuin test")
             .body("Test notification".to_string())
             .send()
-            .await?;
+            .await?
+            .error_for_status()?;
         Ok(())
     }
 }
@@ -287,6 +305,49 @@ impl NotificationManager {
         any_sent
     }
 
+    pub async fn notify_incident_at(
+        &self,
+        index: usize,
+        monitor: &Monitor,
+        incident: &Incident,
+    ) -> bool {
+        match self.notifiers.get(index) {
+            Some(notifier) => notifier.notify_incident(monitor, incident).await.is_ok(),
+            None => false,
+        }
+    }
+
+    pub async fn notify_recovery_at(
+        &self,
+        index: usize,
+        monitor: &Monitor,
+        incident: &Incident,
+    ) -> bool {
+        match self.notifiers.get(index) {
+            Some(notifier) => notifier.notify_recovery(monitor, incident).await.is_ok(),
+            None => false,
+        }
+    }
+
+    pub async fn notify_reminder_at(
+        &self,
+        index: usize,
+        monitor: &Monitor,
+        incident: &Incident,
+    ) -> bool {
+        match self.notifiers.get(index) {
+            Some(notifier) => notifier.notify_reminder(monitor, incident).await.is_ok(),
+            None => false,
+        }
+    }
+
+    pub async fn send_test_at(&self, index: usize) -> anyhow::Result<()> {
+        match self.notifiers.get(index) {
+            Some(notifier) => notifier.send_test().await,
+            None => anyhow::bail!("Unknown notification channel"),
+        }
+    }
+
     /// Send test notifications to all channels.
     pub async fn send_test_all(&self) -> Vec<anyhow::Result<()>> {
         let mut results = Vec::new();
@@ -294,5 +355,61 @@ impl NotificationManager {
             results.push(notifier.send_test().await);
         }
         results
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+        task::JoinHandle,
+    };
+
+    async fn status_server(status: u16) -> (u16, JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move {
+            for _ in 0..4 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buffer = [0; 1024];
+                let read = stream.read(&mut buffer).await.unwrap();
+                assert!(read > 0);
+                let response = format!(
+                    "HTTP/1.1 {status} Test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        (port, task)
+    }
+
+    fn http_manager(url: String) -> NotificationManager {
+        NotificationManager::new(vec![
+            Box::new(WebhookNotifier::new(url.clone())),
+            Box::new(DiscordNotifier::new(url.clone())),
+            Box::new(SlackNotifier::new(url.clone())),
+            Box::new(NtfyNotifier::new(url)),
+        ])
+    }
+
+    #[tokio::test]
+    async fn http_test_notifications_check_status_and_continue() {
+        for (status, expected_success) in [(500, false), (200, true)] {
+            let (port, task) = status_server(status).await;
+            let results = http_manager(format!("http://127.0.0.1:{port}/secret"))
+                .send_test_all()
+                .await;
+            assert_eq!(results.len(), 4);
+            assert!(results
+                .into_iter()
+                .all(|result| result.is_ok() == expected_success));
+            tokio::time::timeout(Duration::from_secs(5), task)
+                .await
+                .unwrap()
+                .unwrap();
+        }
     }
 }

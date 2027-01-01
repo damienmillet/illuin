@@ -30,19 +30,55 @@ impl StateMachine {
     /// Returns: (new_state, incident_to_create, incident_to_resolve)
     pub fn process_result(&mut self, monitor: &Monitor, result: &CheckResult) -> StateTransition {
         let status = self.statuses.entry(monitor.id).or_default();
+        let old_state = status.state;
+
+        if result.details.state == Some(MonitorState::Degraded) {
+            if old_state == MonitorState::Up {
+                status.consecutive_failures += 1;
+                status.consecutive_successes = 0;
+                if status.consecutive_failures >= monitor.retries {
+                    status.state = MonitorState::Degraded;
+                    let mut incident = Incident::new(
+                        monitor.id,
+                        result.cause.unwrap_or(IncidentCause::Unknown),
+                        result
+                            .error
+                            .clone()
+                            .unwrap_or_else(|| "Check degraded".to_string()),
+                    );
+                    incident.state = MonitorState::Degraded;
+                    status.current_incident_id = Some(incident.id);
+                    status.consecutive_failures = 0;
+                    return StateTransition {
+                        monitor_id: monitor.id,
+                        old_state,
+                        new_state: MonitorState::Degraded,
+                        create_incident: Some(incident),
+                        resolve_incident: None,
+                    };
+                }
+            }
+            return StateTransition {
+                monitor_id: monitor.id,
+                old_state,
+                new_state: status.state,
+                create_incident: None,
+                resolve_incident: None,
+            };
+        }
 
         if result.success {
             status.consecutive_successes += 1;
             status.consecutive_failures = 0;
-
-            // Recovery: Down -> Up after 1 success
-            if status.state == MonitorState::Down && status.consecutive_successes >= 1 {
+            if matches!(old_state, MonitorState::Down | MonitorState::Degraded)
+                && status.consecutive_successes >= 1
+            {
                 let incident_id = status.current_incident_id.take();
                 status.state = MonitorState::Up;
                 status.consecutive_successes = 0;
                 return StateTransition {
                     monitor_id: monitor.id,
-                    old_state: MonitorState::Down,
+                    old_state,
                     new_state: MonitorState::Up,
                     create_incident: None,
                     resolve_incident: incident_id,
@@ -51,14 +87,18 @@ impl StateMachine {
         } else {
             status.consecutive_failures += 1;
             status.consecutive_successes = 0;
-
-            // Failure threshold reached: Up -> Down
-            if status.state == MonitorState::Up && status.consecutive_failures >= monitor.retries {
+            if matches!(old_state, MonitorState::Up | MonitorState::Degraded)
+                && status.consecutive_failures >= monitor.retries
+            {
+                let resolve_incident = if old_state == MonitorState::Degraded {
+                    status.current_incident_id.take()
+                } else {
+                    None
+                };
                 status.state = MonitorState::Down;
-                let cause = result.cause.unwrap_or(IncidentCause::Unknown);
                 let incident = Incident::new(
                     monitor.id,
-                    cause,
+                    result.cause.unwrap_or(IncidentCause::Unknown),
                     result
                         .error
                         .clone()
@@ -66,20 +106,19 @@ impl StateMachine {
                 );
                 status.current_incident_id = Some(incident.id);
                 status.consecutive_failures = 0;
-
                 return StateTransition {
                     monitor_id: monitor.id,
-                    old_state: MonitorState::Up,
+                    old_state,
                     new_state: MonitorState::Down,
                     create_incident: Some(incident),
-                    resolve_incident: None,
+                    resolve_incident,
                 };
             }
         }
 
         StateTransition {
             monitor_id: monitor.id,
-            old_state: status.state,
+            old_state,
             new_state: status.state,
             create_incident: None,
             resolve_incident: None,
@@ -116,6 +155,19 @@ impl StateMachine {
         if status.state == MonitorState::Maintenance {
             status.state = MonitorState::Up;
         }
+    }
+
+    pub fn restore_state(
+        &mut self,
+        monitor_id: Uuid,
+        state: MonitorState,
+        current_incident_id: Option<Uuid>,
+    ) {
+        let status = self.statuses.entry(monitor_id).or_default();
+        status.state = state;
+        status.consecutive_failures = 0;
+        status.consecutive_successes = 0;
+        status.current_incident_id = current_incident_id;
     }
 }
 
@@ -240,5 +292,75 @@ mod tests {
 
         sm.resume(monitor.id);
         assert_eq!(sm.get_state(monitor.id), MonitorState::Up);
+    }
+
+    #[test]
+    fn test_restore_state_preserves_incident_deduplication() {
+        let mut sm = StateMachine::new();
+        let monitor = create_test_monitor(1);
+        let failure = CheckResult::failure(
+            monitor.id,
+            100,
+            "Timeout".to_string(),
+            IncidentCause::Timeout,
+            CheckDetails::default(),
+        );
+        let transition = sm.process_result(&monitor, &failure);
+        let incident_id = transition.create_incident.unwrap().id;
+
+        sm.restore_state(monitor.id, MonitorState::Maintenance, Some(incident_id));
+        sm.restore_state(monitor.id, MonitorState::Down, Some(incident_id));
+        let success = CheckResult::success(monitor.id, 50, CheckDetails::default());
+        let transition = sm.process_result(&monitor, &success);
+
+        assert_eq!(transition.resolve_incident, Some(incident_id));
+        assert!(transition.create_incident.is_none());
+    }
+
+    #[test]
+    fn test_degraded_escalation_and_recovery() {
+        let mut sm = StateMachine::new();
+        let monitor = create_test_monitor(2);
+        let details = CheckDetails {
+            state: Some(MonitorState::Degraded),
+            ..Default::default()
+        };
+        let degraded = CheckResult {
+            monitor_id: monitor.id,
+            timestamp: jiff::Timestamp::now(),
+            success: true,
+            latency_ms: 1,
+            error: Some("Certificate expires soon".to_string()),
+            cause: Some(IncidentCause::Ssl),
+            details,
+        };
+
+        let first = sm.process_result(&monitor, &degraded);
+        assert!(!first.state_changed());
+        let second = sm.process_result(&monitor, &degraded);
+        assert_eq!(second.new_state, MonitorState::Degraded);
+        let degraded_incident = second.create_incident.unwrap();
+        assert_eq!(degraded_incident.state, MonitorState::Degraded);
+        assert!(!sm.process_result(&monitor, &degraded).state_changed());
+
+        let failure = CheckResult::failure(
+            monitor.id,
+            1,
+            "Certificate expired".to_string(),
+            IncidentCause::Ssl,
+            CheckDetails::default(),
+        );
+        assert!(!sm.process_result(&monitor, &failure).state_changed());
+        let escalated = sm.process_result(&monitor, &failure);
+        assert_eq!(escalated.new_state, MonitorState::Down);
+        assert_eq!(escalated.resolve_incident, Some(degraded_incident.id));
+        let down_incident = escalated.create_incident.unwrap();
+
+        let recovered = sm.process_result(
+            &monitor,
+            &CheckResult::success(monitor.id, 1, CheckDetails::default()),
+        );
+        assert_eq!(recovered.new_state, MonitorState::Up);
+        assert_eq!(recovered.resolve_incident, Some(down_incident.id));
     }
 }

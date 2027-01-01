@@ -11,7 +11,7 @@ use axum::{
     routing::get,
     Router,
 };
-use illuin_core::{Monitor, MonitorConfig, MonitorState, MonitorType};
+use illuin_core::{is_supported_latency_period, Monitor, MonitorConfig, MonitorState, MonitorType};
 pub use oauth::OAuthConfig;
 use rmcp::{
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -381,6 +381,9 @@ impl MonitorDefinition {
             MonitorConfig::Http { .. } => MonitorType::Http,
             MonitorConfig::Tcp { .. } => MonitorType::Tcp,
             MonitorConfig::Icmp { .. } => MonitorType::Icmp,
+            MonitorConfig::Tls { .. } => MonitorType::Tls,
+            MonitorConfig::Dns { .. } => MonitorType::Dns,
+            MonitorConfig::Push { .. } => MonitorType::Push,
         };
         Monitor {
             id,
@@ -516,7 +519,7 @@ impl IlluinMcp {
 
     #[tool(
         name = "get_uptime",
-        description = "Get an uptime summary for an Illuin monitor"
+        description = "Get uptime and standard-period latency summaries for an Illuin monitor"
     )]
     async fn get_uptime(
         &self,
@@ -532,7 +535,19 @@ impl IlluinMcp {
             .get_uptime_summary(id, request.period_hours)
             .await
             .map_err(|_| "Internal storage error".to_string())?;
-        self.sanitized_with_storage(&uptime).await
+        let mut value = serde_json::to_value(&uptime)
+            .map_err(|_| "Failed to serialize tool response".to_string())?;
+        if is_supported_latency_period(request.period_hours) {
+            let latency = self
+                .state
+                .storage
+                .get_latency_summary(id, request.period_hours)
+                .await
+                .map_err(|_| "Internal storage error".to_string())?;
+            value["latency"] = serde_json::to_value(&latency)
+                .map_err(|_| "Failed to serialize tool response".to_string())?;
+        }
+        self.sanitized_with_storage(&value).await
     }
 
     #[tool(name = "create_monitor", description = "Create an Illuin monitor")]
@@ -542,12 +557,18 @@ impl IlluinMcp {
     ) -> Result<Json<Value>, String> {
         let monitor = definition.into_monitor(Uuid::new_v4());
         validate_monitor(&monitor)?;
-        self.state
+        let push_token = self
+            .state
             .runtime
-            .create_monitor(monitor.clone())
+            .create_monitor_with_token(monitor.clone())
             .await
             .map_err(|_| "Internal runtime error".to_string())?;
-        sanitized(&monitor, std::slice::from_ref(&monitor))
+        let mut value = serde_json::to_value(&monitor)
+            .map_err(|_| "Failed to serialize tool response".to_string())?;
+        if let Some(token) = push_token {
+            value["push_token"] = Value::String(token);
+        }
+        sanitized(&value, std::slice::from_ref(&monitor))
     }
 
     #[tool(name = "update_monitor", description = "Update an Illuin monitor")]
@@ -1157,6 +1178,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn check_reads_include_timings_and_redact_secrets() {
+        let state = test_state(Some(TOKEN)).await;
+        let monitor = test_monitor();
+        let id = monitor.id;
+        state.storage.create_monitor(&monitor).await.unwrap();
+        let details = CheckDetails {
+            dns_ms: Some(1),
+            connect_ms: Some(2),
+            tls_ms: None,
+            ttfb_ms: Some(4),
+            ..CheckDetails::default()
+        };
+        state
+            .storage
+            .record_check(&CheckResult::failure(
+                id,
+                7,
+                "secret-user super-secret-password super-secret-header".to_string(),
+                IncidentCause::Unknown,
+                details,
+            ))
+            .await
+            .unwrap();
+
+        let response = post(
+            state,
+            tool_call_body(1, "get_checks", json!({ "id": id, "limit": 10 })),
+            Some(TOKEN),
+            "localhost",
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_text(response).await;
+        assert!(!body.contains("super-secret-password"), "{body}");
+        assert!(!body.contains("super-secret-header"), "{body}");
+        assert!(!body.contains("secret-user"), "{body}");
+        assert!(body.contains(REDACTED), "{body}");
+        let body: Value = serde_json::from_str(&body).unwrap();
+        let details = &body["result"]["structuredContent"]["checks"][0]["details"];
+        assert_eq!(details["dns_ms"], 1);
+        assert_eq!(details["connect_ms"], 2);
+        assert!(details["tls_ms"].is_null());
+        assert_eq!(details["ttfb_ms"], 4);
+    }
+
+    #[tokio::test]
     async fn disallowed_host_is_rejected() {
         let response = post(
             test_state(Some(TOKEN)).await,
@@ -1189,6 +1257,57 @@ mod tests {
         .await;
         let body: Value = serde_json::from_str(&body_text(response).await).unwrap();
         assert_eq!(body["result"]["isError"], Value::Bool(true));
+    }
+
+    #[tokio::test]
+    async fn uptime_reads_include_standard_latency_summaries() {
+        let state = test_state(Some(TOKEN)).await;
+        let monitor = test_monitor();
+        let id = monitor.id;
+        state.storage.create_monitor(&monitor).await.unwrap();
+        for latency in [40, 10, 30, 20] {
+            state
+                .storage
+                .record_check(&CheckResult::success(id, latency, CheckDetails::default()))
+                .await
+                .unwrap();
+        }
+
+        for (index, period) in illuin_core::LATENCY_PERIODS_HOURS.into_iter().enumerate() {
+            let response = post(
+                state.clone(),
+                tool_call_body(
+                    index as u64 + 1,
+                    "get_uptime",
+                    json!({ "id": id, "period_hours": period }),
+                ),
+                Some(TOKEN),
+                "localhost",
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body: Value = serde_json::from_str(&body_text(response).await).unwrap();
+            let summary = &body["result"]["structuredContent"];
+            assert_eq!(summary["total_checks"], 4, "{body}");
+            assert_eq!(summary["latency"]["period_hours"], period, "{body}");
+            assert_eq!(summary["latency"]["sample_count"], 4, "{body}");
+            assert_eq!(summary["latency"]["p50_ms"], 20, "{body}");
+            assert_eq!(summary["latency"]["p95_ms"], 40, "{body}");
+        }
+
+        let response = post(
+            state,
+            tool_call_body(5, "get_uptime", json!({ "id": id, "period_hours": 12 })),
+            Some(TOKEN),
+            "localhost",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = serde_json::from_str(&body_text(response).await).unwrap();
+        let summary = &body["result"]["structuredContent"];
+        assert_eq!(summary["period_hours"], 12);
+        assert_eq!(summary["total_checks"], 4);
+        assert!(summary.get("latency").is_none());
     }
 
     #[tokio::test]
@@ -1354,9 +1473,30 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let body: Value = serde_json::from_str(&body_text(response).await).unwrap();
         assert_ne!(body["result"]["isError"], Value::Bool(true), "{body}");
+        let details = &body["result"]["structuredContent"]["details"];
+        assert!(details["connect_ms"].is_number(), "{body}");
+        assert!(details["ttfb_ms"].is_number(), "{body}");
+        assert!(details["dns_ms"].is_null(), "{body}");
+        assert!(details["tls_ms"].is_null(), "{body}");
+        assert!(!body.to_string().contains("super-secret"));
         let checks = state.storage.get_checks(id, 10).await.unwrap();
         assert_eq!(checks.len(), 1);
         assert!(checks[0].success);
+
+        let response = post(
+            state.clone(),
+            tool_call_body(2, "get_checks", json!({ "id": id, "limit": 10 })),
+            Some(TOKEN),
+            "localhost",
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = serde_json::from_str(&body_text(response).await).unwrap();
+        let details = &body["result"]["structuredContent"]["checks"][0]["details"];
+        assert!(details["connect_ms"].is_number(), "{body}");
+        assert!(details["ttfb_ms"].is_number(), "{body}");
+        assert!(details["dns_ms"].is_null(), "{body}");
+        assert!(details["tls_ms"].is_null(), "{body}");
 
         shutdown_tx.send(()).unwrap();
         server.await.unwrap();
@@ -1389,8 +1529,18 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let result: CheckResult = serde_json::from_str(&body_text(response).await).unwrap();
+        let body = body_text(response).await;
+        assert!(!body.contains("super-secret"), "{body}");
+        assert!(!body.contains("secret-user"), "{body}");
+        let result: CheckResult = serde_json::from_str(&body).unwrap();
         assert!(result.success);
+        assert_eq!(result.details.dns_ms, None);
+        assert!(result.details.connect_ms.is_some());
+        assert_eq!(result.details.tls_ms, None);
+        assert!(result.details.ttfb_ms.is_some());
+        let value: Value = serde_json::from_str(&body).unwrap();
+        assert!(value.get("config").is_none());
+        assert!(value.get("headers").is_none());
         assert_eq!(state.storage.get_checks(id, 10).await.unwrap().len(), 1);
 
         shutdown_tx.send(()).unwrap();

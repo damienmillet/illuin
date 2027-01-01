@@ -1,14 +1,19 @@
 //! Core domain model for Illuin uptime monitor.
 
 pub mod config;
+pub mod maintenance;
 pub mod model;
 pub mod scheduler;
 pub mod state_machine;
 
-pub use config::{Config, ConfigError, MonitorEntry, NotificationConfig};
+pub use config::{
+    Config, ConfigError, MonitorEntry, NotificationConfig, ReminderConfig, SmtpTlsMode,
+};
 pub use model::{
-    CheckDetails, CheckResult, Incident, IncidentCause, Monitor, MonitorConfig, MonitorState,
-    MonitorType, UptimeSummary, User, UserRole,
+    is_supported_latency_period, CheckDetails, CheckResult, DnsRecordType, HourlyAggregate,
+    Incident, IncidentCause, LatencySummary, MaintenanceRecurrence, MaintenanceState,
+    MaintenanceWindow, Monitor, MonitorConfig, MonitorState, MonitorType, RetentionReport,
+    UptimeSummary, User, UserRole, LATENCY_PERIODS_HOURS,
 };
 pub use scheduler::Scheduler;
 pub use state_machine::{StateMachine, StateTransition};

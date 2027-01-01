@@ -4,8 +4,51 @@
 //! and future PostgreSQL support without changing the rest of the codebase.
 
 use async_trait::async_trait;
-use illuin_core::{CheckResult, Incident, Monitor, MonitorState, UptimeSummary, User};
+use illuin_core::{
+    CheckResult, HourlyAggregate, Incident, LatencySummary, MaintenanceState, MaintenanceWindow,
+    Monitor, MonitorState, RetentionReport, UptimeSummary, User,
+};
 use uuid::Uuid;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushTokenRecord {
+    pub token_hash: String,
+    pub created_at: jiff::Timestamp,
+    pub last_heartbeat_at: Option<jiff::Timestamp>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcknowledgementOutcome {
+    Acknowledged,
+    NotFound,
+    Resolved,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NotificationKind {
+    Initial,
+    Reminder,
+    Recovery,
+}
+
+impl NotificationKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Initial => "initial",
+            Self::Reminder => "reminder",
+            Self::Recovery => "recovery",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotificationDelivery {
+    pub incident_id: Uuid,
+    pub channel_key: String,
+    pub kind: NotificationKind,
+    pub last_attempt_at: jiff::Timestamp,
+    pub send_count: u32,
+}
 
 /// Storage backend trait.
 ///
@@ -37,6 +80,39 @@ pub trait Storage: Send + Sync {
     /// Update the state of a monitor.
     async fn set_monitor_state(&self, id: Uuid, state: MonitorState) -> anyhow::Result<()>;
 
+    async fn set_push_token(
+        &self,
+        monitor_id: Uuid,
+        token_hash: &str,
+        created_at: jiff::Timestamp,
+    ) -> anyhow::Result<()>;
+
+    async fn get_push_token(&self, monitor_id: Uuid) -> anyhow::Result<Option<PushTokenRecord>>;
+
+    async fn delete_push_token(&self, monitor_id: Uuid) -> anyhow::Result<()>;
+
+    async fn record_push_heartbeat(
+        &self,
+        monitor_id: Uuid,
+        timestamp: jiff::Timestamp,
+    ) -> anyhow::Result<()>;
+
+    async fn create_maintenance_window(&self, window: &MaintenanceWindow) -> anyhow::Result<()>;
+
+    async fn get_maintenance_window(&self, id: Uuid) -> anyhow::Result<Option<MaintenanceWindow>>;
+
+    async fn list_maintenance_windows(&self) -> anyhow::Result<Vec<MaintenanceWindow>>;
+
+    async fn update_maintenance_window(&self, window: &MaintenanceWindow) -> anyhow::Result<()>;
+
+    async fn delete_maintenance_window(&self, id: Uuid) -> anyhow::Result<()>;
+
+    async fn create_maintenance_state(&self, state: &MaintenanceState) -> anyhow::Result<()>;
+
+    async fn list_maintenance_states(&self) -> anyhow::Result<Vec<MaintenanceState>>;
+
+    async fn delete_maintenance_state(&self, monitor_id: Uuid) -> anyhow::Result<()>;
+
     // --- Check results ---
 
     /// Record a check result.
@@ -47,6 +123,17 @@ pub trait Storage: Send + Sync {
 
     /// Purge check results older than the given number of days.
     async fn purge_old_checks(&self, older_than_days: u32) -> anyhow::Result<u64>;
+
+    async fn enforce_retention(
+        &self,
+        retention_days: u32,
+        now: jiff::Timestamp,
+    ) -> anyhow::Result<RetentionReport>;
+
+    async fn list_hourly_aggregates(
+        &self,
+        monitor_id: Uuid,
+    ) -> anyhow::Result<Vec<HourlyAggregate>>;
 
     // --- Incidents ---
 
@@ -66,10 +153,24 @@ pub trait Storage: Send + Sync {
     async fn resolve_incident(&self, id: Uuid) -> anyhow::Result<()>;
 
     /// Acknowledge an incident (stops reminders).
-    async fn acknowledge_incident(&self, id: Uuid) -> anyhow::Result<()>;
+    async fn acknowledge_incident(&self, id: Uuid) -> anyhow::Result<AcknowledgementOutcome>;
 
     /// Increment the notification count for an incident.
     async fn increment_notification_count(&self, id: Uuid) -> anyhow::Result<()>;
+
+    async fn list_notification_deliveries(
+        &self,
+        incident_id: Uuid,
+    ) -> anyhow::Result<Vec<NotificationDelivery>>;
+
+    async fn record_notification_attempt(
+        &self,
+        incident_id: Uuid,
+        channel_key: &str,
+        kind: NotificationKind,
+        attempted_at: jiff::Timestamp,
+        sent: bool,
+    ) -> anyhow::Result<()>;
 
     // --- Uptime summaries ---
 
@@ -79,6 +180,12 @@ pub trait Storage: Send + Sync {
         monitor_id: Uuid,
         period_hours: u32,
     ) -> anyhow::Result<UptimeSummary>;
+
+    async fn get_latency_summary(
+        &self,
+        monitor_id: Uuid,
+        period_hours: u32,
+    ) -> anyhow::Result<LatencySummary>;
 
     // --- Users & sessions ---
 

@@ -1,8 +1,10 @@
 //! Checker implementations for Illuin.
 
+pub mod dns;
 pub mod http;
 pub mod icmp;
 pub mod tcp;
+pub mod tls;
 
 use async_trait::async_trait;
 use illuin_core::{CheckResult, Monitor};
@@ -14,11 +16,29 @@ pub trait Checker: Send + Sync {
     async fn check(&self, monitor: &Monitor) -> anyhow::Result<CheckResult>;
 }
 
+struct UnavailableChecker;
+
+#[async_trait]
+impl Checker for UnavailableChecker {
+    async fn check(&self, monitor: &Monitor) -> anyhow::Result<CheckResult> {
+        Ok(CheckResult::failure(
+            monitor.id,
+            0,
+            "Push checks require MonitorRuntime heartbeat state".to_string(),
+            illuin_core::IncidentCause::Unknown,
+            illuin_core::CheckDetails::default(),
+        ))
+    }
+}
+
 /// Create a checker for the given monitor type.
 pub fn create_checker(monitor: &Monitor) -> Box<dyn Checker> {
     match &monitor.config {
         illuin_core::MonitorConfig::Http { .. } => Box::new(http::HttpChecker::new()),
         illuin_core::MonitorConfig::Tcp { .. } => Box::new(tcp::TcpChecker::new()),
         illuin_core::MonitorConfig::Icmp { .. } => Box::new(icmp::IcmpChecker::new()),
+        illuin_core::MonitorConfig::Tls { .. } => Box::new(tls::TlsChecker::new()),
+        illuin_core::MonitorConfig::Dns { .. } => Box::new(dns::DnsChecker::new()),
+        illuin_core::MonitorConfig::Push { .. } => Box::new(UnavailableChecker),
     }
 }

@@ -52,3 +52,29 @@ host = "192.168.1.1"
 packet_count = 3
 loss_tolerance_percent = 30
 interval_seconds = 30
+
+[[monitors]]
+name = "Nightly Backup"
+type = "push"
+interval_seconds = 86400
+timeout_seconds = 0
+grace_seconds = 3600
+retries = 1
+
+[[monitors]]
+name = "Service Address"
+type = "dns"
+host = "example.com"
+record_type = "A"
+expected_value = "192.0.2.1"
+interval_seconds = 30
+timeout_seconds = 5
+
+[[monitors]]
+name = "Website Certificate"
+type = "tls"
+host = "example.com"
+port = 443
+warning_days = 21
+interval_seconds = 3600
+timeout_seconds = 10

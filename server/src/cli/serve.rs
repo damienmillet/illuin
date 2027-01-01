@@ -1,9 +1,19 @@
 use anyhow::{anyhow, Context};
 use clap::Args;
-use illuin_core::{Config, MonitorEntry};
+use illuin_core::{Config, MaintenanceWindow, MonitorEntry, NotificationConfig, ReminderConfig};
+use illuin_notify::{
+    DiscordNotifier, NotificationManager, Notifier, NtfyNotifier, SlackNotifier, SmtpNotifier,
+    SmtpNotifierConfig, TelegramNotifier, TelegramNotifierConfig, WebhookNotifier,
+};
 use illuin_storage::{SqliteStorage, Storage};
-use illuin_web::{build_router, mcp::McpConfig, runtime::MonitorRuntime, AppState};
-use std::{path::Path, sync::Arc};
+use illuin_web::{
+    build_router,
+    mcp::McpConfig,
+    notifications::notification_channel_keys,
+    runtime::{validate_maintenance_window, MonitorRuntime},
+    AppState,
+};
+use std::{collections::HashSet, path::Path, sync::Arc, time::Duration};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Args, Debug)]
@@ -58,16 +68,42 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
     storage.migrate().await?;
     tracing::info!("Database migrated");
 
+    let storage: Arc<dyn Storage> = storage;
     if let Some(config) = &config {
         sync_monitors(storage.as_ref(), &config.monitors).await?;
+        sync_maintenance(&storage, &config.maintenance).await?;
         tracing::info!(
             monitors = config.monitors.len(),
-            "Configured monitors synchronized"
+            maintenance_windows = config.maintenance.len(),
+            "Configuration synchronized"
         );
     }
 
-    let storage: Arc<dyn Storage> = storage;
-    let runtime = Arc::new(MonitorRuntime::new(storage.clone()));
+    let retention_days = config
+        .as_ref()
+        .map_or(90, |config| config.database.retention_days);
+    let reminder_interval = Duration::from_secs(
+        config
+            .as_ref()
+            .map_or(ReminderConfig::default().interval_seconds, |config| {
+                config.reminders.interval_seconds
+            }),
+    );
+    let notification_configs = config
+        .as_ref()
+        .map_or(&[][..], |config| config.notifications.as_slice());
+    let channel_keys = notification_channel_keys(notification_configs);
+    let notifiers = notification_configs
+        .iter()
+        .map(build_notifier)
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let runtime = Arc::new(MonitorRuntime::new_with_notifications(
+        storage.clone(),
+        retention_days,
+        reminder_interval,
+        NotificationManager::new(notifiers),
+        channel_keys,
+    ));
     runtime.start().await?;
 
     let state = AppState {
@@ -141,10 +177,10 @@ async fn sync_monitors(storage: &dyn Storage, entries: &[MonitorEntry]) -> anyho
 
     for entry in entries {
         let mut monitor = entry.to_monitor();
-        if let Some(existing_monitor) = existing_monitors
-            .iter()
-            .find(|existing| existing.name == entry.name)
-        {
+        let existing_monitor = existing_monitors.iter().find(|existing| {
+            entry.id == Some(existing.id) || (entry.id.is_none() && existing.name == entry.name)
+        });
+        if let Some(existing_monitor) = existing_monitor {
             monitor.id = existing_monitor.id;
             storage
                 .update_monitor(&monitor)
@@ -159,6 +195,129 @@ async fn sync_monitors(storage: &dyn Storage, entries: &[MonitorEntry]) -> anyho
     }
 
     Ok(())
+}
+
+async fn sync_maintenance(
+    storage: &Arc<dyn Storage>,
+    entries: &[MaintenanceWindow],
+) -> anyhow::Result<()> {
+    let existing = storage.list_maintenance_windows().await?;
+    let mut configured = Vec::with_capacity(entries.len());
+
+    for entry in entries {
+        let mut window = entry.clone();
+        if window.id.is_nil() {
+            window.id = existing
+                .iter()
+                .find(|candidate| candidate.name == window.name)
+                .map(|candidate| candidate.id)
+                .unwrap_or_else(uuid::Uuid::new_v4);
+        }
+        validate_maintenance_window(storage, &window).await?;
+        if existing.iter().any(|candidate| candidate.id == window.id) {
+            storage
+                .update_maintenance_window(&window)
+                .await
+                .with_context(|| {
+                    format!("Failed to update maintenance window '{}'", window.name)
+                })?;
+        } else {
+            storage
+                .create_maintenance_window(&window)
+                .await
+                .with_context(|| {
+                    format!("Failed to create maintenance window '{}'", window.name)
+                })?;
+        }
+        configured.push(window);
+    }
+
+    let configured_ids: HashSet<uuid::Uuid> = configured.iter().map(|window| window.id).collect();
+    for window in existing {
+        if !configured_ids.contains(&window.id) {
+            storage.delete_maintenance_window(window.id).await?;
+        }
+    }
+
+    Ok(())
+}
+
+fn build_notifier(config: &NotificationConfig) -> anyhow::Result<Box<dyn Notifier>> {
+    let notifier: Box<dyn Notifier> = match config {
+        NotificationConfig::Webhook { url } => Box::new(WebhookNotifier::new(url.clone())),
+        NotificationConfig::Discord { webhook_url } => {
+            Box::new(DiscordNotifier::new(webhook_url.clone()))
+        }
+        NotificationConfig::Slack { webhook_url } => {
+            Box::new(SlackNotifier::new(webhook_url.clone()))
+        }
+        NotificationConfig::Ntfy { topic_url } => Box::new(NtfyNotifier::new(topic_url.clone())),
+        NotificationConfig::Smtp {
+            host,
+            port,
+            sender,
+            recipients,
+            username_env,
+            password_env,
+            tls,
+        } => {
+            let credentials = smtp_credentials(username_env, password_env)?;
+            Box::new(SmtpNotifier::new(
+                SmtpNotifierConfig {
+                    host: host.clone(),
+                    port: *port,
+                    sender: sender.clone(),
+                    recipients: recipients.clone(),
+                    tls: *tls,
+                },
+                credentials,
+            )?)
+        }
+        NotificationConfig::Telegram { chat_id, token_env } => {
+            let bot_token = telegram_bot_token(token_env)?;
+            Box::new(TelegramNotifier::new(
+                TelegramNotifierConfig {
+                    chat_id: chat_id.clone(),
+                },
+                bot_token,
+            )?)
+        }
+    };
+    Ok(notifier)
+}
+
+fn smtp_credentials(
+    username_env: &str,
+    password_env: &str,
+) -> anyhow::Result<Option<(String, String)>> {
+    match (
+        std::env::var(username_env),
+        std::env::var(password_env),
+    ) {
+        (Ok(username), Ok(password)) => Ok(Some((username, password))),
+        (
+            Err(std::env::VarError::NotPresent),
+            Err(std::env::VarError::NotPresent),
+        ) => Ok(None),
+        _ => Err(anyhow!(
+            "SMTP credentials require both {username_env} and {password_env} to be set with valid Unicode values"
+        )),
+    }
+}
+
+fn telegram_bot_token(token_env: &str) -> anyhow::Result<String> {
+    match std::env::var(token_env) {
+        Ok(token) if !token.is_empty() && !token.chars().any(char::is_whitespace) => Ok(token),
+        Ok(_) => Err(anyhow!(
+            "Telegram bot token environment variable {token_env} must contain a non-empty token without whitespace"
+        )),
+        Err(std::env::VarError::NotPresent) => Err(anyhow!(
+            "Telegram bot token environment variable {token_env} must be set"
+        )),
+        Err(std::env::VarError::NotUnicode(_)) => Err(anyhow!(
+            "Telegram bot token environment variable {token_env} must contain valid Unicode"
+        )),
+    }
 }
 
 async fn shutdown_signal() {
@@ -190,10 +349,11 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use illuin_core::MonitorConfig;
+    use illuin_core::{MaintenanceRecurrence, MonitorConfig};
 
     fn http_entry(name: &str, url: &str) -> MonitorEntry {
         MonitorEntry {
+            id: None,
             name: name.to_string(),
             config: MonitorConfig::Http {
                 url: url.to_string(),
@@ -291,5 +451,152 @@ mod tests {
             MonitorConfig::Http { url, .. } => assert_eq!(url, "https://example.org"),
             _ => panic!("Expected an HTTP monitor"),
         }
+    }
+
+    #[tokio::test]
+    async fn test_sync_maintenance_supports_crud_and_validates_references() {
+        let storage = Arc::new(SqliteStorage::new_in_memory().await.unwrap());
+        storage.migrate().await.unwrap();
+        let dyn_storage: Arc<dyn Storage> = storage.clone();
+        let monitor_id = uuid::Uuid::new_v4();
+        let mut entry = http_entry("Website", "https://example.com");
+        entry.id = Some(monitor_id);
+        sync_monitors(storage.as_ref(), &[entry]).await.unwrap();
+        assert_eq!(storage.list_monitors().await.unwrap()[0].id, monitor_id);
+
+        let window = MaintenanceWindow {
+            id: uuid::Uuid::new_v4(),
+            name: "Deploy".to_string(),
+            monitor_id: Some(monitor_id),
+            group: None,
+            start: "2026-01-01T00:00:00Z".parse().unwrap(),
+            end: "2026-01-01T01:00:00Z".parse().unwrap(),
+            recurrence: MaintenanceRecurrence::Daily,
+            timezone: "Europe/Paris".to_string(),
+        };
+        sync_maintenance(&dyn_storage, std::slice::from_ref(&window))
+            .await
+            .unwrap();
+        assert_eq!(
+            storage.list_maintenance_windows().await.unwrap(),
+            vec![window.clone()]
+        );
+
+        let mut updated = window.clone();
+        updated.name = "Updated deploy".to_string();
+        updated.recurrence = MaintenanceRecurrence::Weekly;
+        sync_maintenance(&dyn_storage, &[updated.clone()])
+            .await
+            .unwrap();
+        sync_maintenance(&dyn_storage, &[updated.clone()])
+            .await
+            .unwrap();
+        assert_eq!(
+            storage.list_maintenance_windows().await.unwrap(),
+            vec![updated]
+        );
+
+        let anonymous = MaintenanceWindow {
+            id: uuid::Uuid::nil(),
+            name: "Anonymous deploy".to_string(),
+            ..window.clone()
+        };
+        sync_maintenance(&dyn_storage, std::slice::from_ref(&anonymous))
+            .await
+            .unwrap();
+        let created = storage.list_maintenance_windows().await.unwrap();
+        assert_eq!(created.len(), 1);
+        assert!(!created[0].id.is_nil());
+        sync_maintenance(&dyn_storage, &[anonymous]).await.unwrap();
+        assert_eq!(storage.list_maintenance_windows().await.unwrap(), created);
+
+        sync_maintenance(&dyn_storage, &[]).await.unwrap();
+        assert!(storage.list_maintenance_windows().await.unwrap().is_empty());
+
+        let unknown = MaintenanceWindow {
+            monitor_id: Some(uuid::Uuid::new_v4()),
+            ..window
+        };
+        let error = sync_maintenance(&dyn_storage, &[unknown])
+            .await
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("Maintenance window monitor does not exist"));
+    }
+
+    #[test]
+    fn test_smtp_environment_credentials_are_complete_and_redacted() {
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let username_env = format!("ILLUIN_TEST_SMTP_USERNAME_{suffix}");
+        let password_env = format!("ILLUIN_TEST_SMTP_PASSWORD_{suffix}");
+        std::env::remove_var(&username_env);
+        std::env::remove_var(&password_env);
+        assert!(smtp_credentials(&username_env, &password_env)
+            .unwrap()
+            .is_none());
+
+        std::env::set_var(&username_env, "smtp-user-secret");
+        let error = smtp_credentials(&username_env, &password_env).unwrap_err();
+        assert!(error.to_string().contains(&username_env));
+        assert!(error.to_string().contains(&password_env));
+        assert!(!error.to_string().contains("smtp-user-secret"));
+
+        std::env::set_var(&password_env, "smtp-password-secret");
+        assert!(smtp_credentials(&username_env, &password_env)
+            .unwrap()
+            .is_some());
+        let config = NotificationConfig::Smtp {
+            host: "smtp.example.com".to_string(),
+            port: 25,
+            sender: "sender@example.com".to_string(),
+            recipients: vec!["recipient@example.com".to_string()],
+            username_env: username_env.clone(),
+            password_env: password_env.clone(),
+            tls: illuin_core::SmtpTlsMode::None,
+        };
+        let error = build_notifier(&config).err().unwrap();
+        assert!(!error.to_string().contains("smtp-user-secret"));
+        assert!(!error.to_string().contains("smtp-password-secret"));
+
+        std::env::remove_var(&username_env);
+        std::env::remove_var(&password_env);
+    }
+
+    #[test]
+    fn test_telegram_environment_token_is_required_and_redacted() {
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let token_env = format!("ILLUIN_TEST_TELEGRAM_TOKEN_{suffix}");
+        let token = "telegram-startup-token-secret";
+        let config = NotificationConfig::Telegram {
+            chat_id: "-100123456789".to_string(),
+            token_env: token_env.clone(),
+        };
+        std::env::remove_var(&token_env);
+
+        let error = build_notifier(&config).err().unwrap();
+        assert!(error.to_string().contains(&token_env));
+        assert!(error.to_string().contains("must be set"));
+
+        std::env::set_var(&token_env, token);
+        assert!(build_notifier(&config).is_ok());
+        let serialized = serde_json::to_string(&config).unwrap();
+        let debug = format!("{config:?}");
+        assert!(!serialized.contains(token));
+        assert!(!debug.contains(token));
+
+        let invalid = NotificationConfig::Telegram {
+            chat_id: "invalid".to_string(),
+            token_env: token_env.clone(),
+        };
+        let error = build_notifier(&invalid).err().unwrap();
+        assert!(error.to_string().contains("chat ID"));
+        assert!(!error.to_string().contains(token));
+
+        std::env::set_var(&token_env, "");
+        let error = build_notifier(&config).err().unwrap();
+        assert!(error.to_string().contains(&token_env));
+        assert!(error.to_string().contains("non-empty"));
+        std::env::remove_var(&token_env);
     }
 }

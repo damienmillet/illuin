@@ -64,8 +64,68 @@ CREATE TABLE IF NOT EXISTS status_page_monitors (
 );
 "#;
 
-/// Migration 2: Dashboard users and sessions.
 pub const MIGRATION_2: &str = r#"
+CREATE TABLE IF NOT EXISTS push_tokens (
+    monitor_id TEXT PRIMARY KEY REFERENCES monitors(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    last_heartbeat_at TEXT
+);
+"#;
+
+pub const MIGRATION_3: &str = r#"
+CREATE TABLE IF NOT EXISTS hourly_aggregates (
+    monitor_id TEXT NOT NULL REFERENCES monitors(id) ON DELETE CASCADE,
+    hour_start TEXT NOT NULL,
+    total_checks INTEGER NOT NULL,
+    successful_checks INTEGER NOT NULL,
+    downtime_seconds INTEGER NOT NULL,
+    latency_sample_count INTEGER NOT NULL,
+    latency_average_ms INTEGER,
+    PRIMARY KEY (monitor_id, hour_start)
+);
+
+CREATE INDEX IF NOT EXISTS idx_hourly_aggregates_hour
+ON hourly_aggregates(hour_start);
+"#;
+
+pub const MIGRATION_4: &str = r#"
+CREATE TABLE IF NOT EXISTS maintenance_windows (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    monitor_id TEXT REFERENCES monitors(id) ON DELETE CASCADE,
+    group_name TEXT,
+    start TEXT NOT NULL,
+    end TEXT NOT NULL,
+    recurrence TEXT NOT NULL,
+    timezone TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_maintenance_windows_monitor
+ON maintenance_windows(monitor_id);
+
+CREATE INDEX IF NOT EXISTS idx_maintenance_windows_group
+ON maintenance_windows(group_name);
+
+CREATE TABLE IF NOT EXISTS maintenance_states (
+    monitor_id TEXT PRIMARY KEY REFERENCES monitors(id) ON DELETE CASCADE,
+    window_id TEXT NOT NULL,
+    previous_state TEXT NOT NULL
+);
+"#;
+
+pub const MIGRATION_5: &str = r#"
+CREATE TABLE IF NOT EXISTS notification_deliveries (
+    incident_id TEXT NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
+    channel_key TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    last_attempt_at TEXT NOT NULL,
+    send_count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (incident_id, channel_key, kind)
+);
+"#;
+
+pub const MIGRATION_6: &str = r#"
 CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
     username TEXT NOT NULL UNIQUE,
@@ -86,4 +146,11 @@ CREATE INDEX IF NOT EXISTS idx_sessions_user
 "#;
 
 /// All migrations in order.
-pub const MIGRATIONS: &[&str] = &[MIGRATION_1, MIGRATION_2];
+pub const MIGRATIONS: &[&str] = &[
+    MIGRATION_1,
+    MIGRATION_2,
+    MIGRATION_3,
+    MIGRATION_4,
+    MIGRATION_5,
+    MIGRATION_6,
+];

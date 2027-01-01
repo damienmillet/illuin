@@ -3,13 +3,20 @@
 //! Uses tokio-rusqlite for async access. All operations are executed
 //! sequentially on a single connection task to avoid concurrent write issues.
 
+mod aggregates;
+mod maintenance;
+
 use crate::migrations::MIGRATIONS;
-use crate::trait_def::Storage;
+use crate::trait_def::{
+    AcknowledgementOutcome, NotificationDelivery, NotificationKind, PushTokenRecord, Storage,
+};
 use async_trait::async_trait;
 use illuin_core::{
-    CheckDetails, CheckResult, Incident, IncidentCause, Monitor, MonitorConfig, MonitorState,
-    MonitorType, UptimeSummary, User, UserRole,
+    CheckDetails, CheckResult, HourlyAggregate, Incident, IncidentCause, LatencySummary,
+    MaintenanceState, MaintenanceWindow, Monitor, MonitorConfig, MonitorState, MonitorType,
+    RetentionReport, UptimeSummary, User, UserRole,
 };
+use rusqlite::OptionalExtension;
 use std::path::Path;
 use std::str::FromStr;
 use tokio_rusqlite::Connection;
@@ -203,6 +210,115 @@ impl Storage for SqliteStorage {
         Ok(())
     }
 
+    async fn set_push_token(
+        &self,
+        monitor_id: Uuid,
+        token_hash: &str,
+        created_at: jiff::Timestamp,
+    ) -> anyhow::Result<()> {
+        let token_hash = token_hash.to_string();
+        self.conn
+            .call(move |conn| {
+                conn.execute(
+                    "INSERT INTO push_tokens (monitor_id, token_hash, created_at, last_heartbeat_at) VALUES (?1, ?2, ?3, NULL) ON CONFLICT(monitor_id) DO UPDATE SET token_hash = excluded.token_hash",
+                    rusqlite::params![monitor_id.to_string(), token_hash, created_at.to_string()],
+                )?;
+                Ok(())
+            })
+            .await?;
+        Ok(())
+    }
+
+    async fn get_push_token(&self, monitor_id: Uuid) -> anyhow::Result<Option<PushTokenRecord>> {
+        let result = self
+            .conn
+            .call(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT token_hash, created_at, last_heartbeat_at FROM push_tokens WHERE monitor_id = ?1",
+                )?;
+                let mut rows = stmt.query(rusqlite::params![monitor_id.to_string()])?;
+                if let Some(row) = rows.next()? {
+                    let token_hash: String = row.get(0)?;
+                    let created_at: String = row.get(1)?;
+                    let last_heartbeat_at: Option<String> = row.get(2)?;
+                    Ok(Some(PushTokenRecord {
+                        token_hash,
+                        created_at: created_at.parse::<jiff::Timestamp>().map_err(serde_err)?,
+                        last_heartbeat_at: last_heartbeat_at
+                            .map(|value| value.parse::<jiff::Timestamp>())
+                            .transpose()
+                            .map_err(serde_err)?,
+                    }))
+                } else {
+                    Ok(None)
+                }
+            })
+            .await?;
+        Ok(result)
+    }
+
+    async fn delete_push_token(&self, monitor_id: Uuid) -> anyhow::Result<()> {
+        self.conn
+            .call(move |conn| {
+                conn.execute(
+                    "DELETE FROM push_tokens WHERE monitor_id = ?1",
+                    rusqlite::params![monitor_id.to_string()],
+                )?;
+                Ok(())
+            })
+            .await?;
+        Ok(())
+    }
+
+    async fn record_push_heartbeat(
+        &self,
+        monitor_id: Uuid,
+        timestamp: jiff::Timestamp,
+    ) -> anyhow::Result<()> {
+        self.conn
+            .call(move |conn| {
+                conn.execute(
+                    "UPDATE push_tokens SET last_heartbeat_at = ?2 WHERE monitor_id = ?1",
+                    rusqlite::params![monitor_id.to_string(), timestamp.to_string()],
+                )?;
+                Ok(())
+            })
+            .await?;
+        Ok(())
+    }
+
+    async fn create_maintenance_window(&self, window: &MaintenanceWindow) -> anyhow::Result<()> {
+        self.create_maintenance_window(window).await
+    }
+
+    async fn get_maintenance_window(&self, id: Uuid) -> anyhow::Result<Option<MaintenanceWindow>> {
+        self.get_maintenance_window(id).await
+    }
+
+    async fn list_maintenance_windows(&self) -> anyhow::Result<Vec<MaintenanceWindow>> {
+        self.list_maintenance_windows().await
+    }
+
+    async fn update_maintenance_window(&self, window: &MaintenanceWindow) -> anyhow::Result<()> {
+        self.update_maintenance_window(window).await
+    }
+
+    async fn delete_maintenance_window(&self, id: Uuid) -> anyhow::Result<()> {
+        self.delete_maintenance_window(id).await
+    }
+
+    async fn create_maintenance_state(&self, state: &MaintenanceState) -> anyhow::Result<()> {
+        self.create_maintenance_state(state).await
+    }
+
+    async fn list_maintenance_states(&self) -> anyhow::Result<Vec<MaintenanceState>> {
+        self.list_maintenance_states().await
+    }
+
+    async fn delete_maintenance_state(&self, monitor_id: Uuid) -> anyhow::Result<()> {
+        self.delete_maintenance_state(monitor_id).await
+    }
+
     async fn record_check(&self, result: &CheckResult) -> anyhow::Result<()> {
         let result = result.clone();
         self.conn
@@ -246,17 +362,23 @@ impl Storage for SqliteStorage {
     }
 
     async fn purge_old_checks(&self, older_than_days: u32) -> anyhow::Result<u64> {
-        let result = self
-            .conn
-            .call(move |conn| {
-                let count = conn.execute(
-                    "DELETE FROM checks WHERE timestamp < datetime('now', ?1)",
-                    rusqlite::params![format!("-{older_than_days} days")],
-                )?;
-                Ok(count)
-            })
-            .await?;
-        Ok(result as u64)
+        self.purge_old_checks_at(older_than_days, jiff::Timestamp::now())
+            .await
+    }
+
+    async fn enforce_retention(
+        &self,
+        retention_days: u32,
+        now: jiff::Timestamp,
+    ) -> anyhow::Result<RetentionReport> {
+        self.enforce_retention_at(retention_days, now).await
+    }
+
+    async fn list_hourly_aggregates(
+        &self,
+        monitor_id: Uuid,
+    ) -> anyhow::Result<Vec<HourlyAggregate>> {
+        self.list_hourly_aggregates(monitor_id).await
     }
 
     async fn create_incident(&self, incident: &Incident) -> anyhow::Result<()> {
@@ -346,17 +468,34 @@ impl Storage for SqliteStorage {
         Ok(())
     }
 
-    async fn acknowledge_incident(&self, id: Uuid) -> anyhow::Result<()> {
-        self.conn
+    async fn acknowledge_incident(&self, id: Uuid) -> anyhow::Result<AcknowledgementOutcome> {
+        let result = self
+            .conn
             .call(move |conn| {
-                conn.execute(
-                    "UPDATE incidents SET acknowledged = 1 WHERE id = ?1",
-                    rusqlite::params![id.to_string()],
-                )?;
-                Ok(())
+                let tx = conn.transaction()?;
+                let resolved_at = tx
+                    .query_row(
+                        "SELECT resolved_at FROM incidents WHERE id = ?1",
+                        rusqlite::params![id.to_string()],
+                        |row| row.get::<_, Option<String>>(0),
+                    )
+                    .optional()?;
+                let outcome = match resolved_at {
+                    None => AcknowledgementOutcome::NotFound,
+                    Some(Some(_)) => AcknowledgementOutcome::Resolved,
+                    Some(None) => {
+                        tx.execute(
+                            "UPDATE incidents SET acknowledged = 1 WHERE id = ?1 AND resolved_at IS NULL AND acknowledged = 0",
+                            rusqlite::params![id.to_string()],
+                        )?;
+                        AcknowledgementOutcome::Acknowledged
+                    }
+                };
+                tx.commit()?;
+                Ok(outcome)
             })
             .await?;
-        Ok(())
+        Ok(result)
     }
 
     async fn increment_notification_count(&self, id: Uuid) -> anyhow::Result<()> {
@@ -372,48 +511,96 @@ impl Storage for SqliteStorage {
         Ok(())
     }
 
-    async fn get_uptime_summary(
+    async fn list_notification_deliveries(
         &self,
-        monitor_id: Uuid,
-        period_hours: u32,
-    ) -> anyhow::Result<UptimeSummary> {
+        incident_id: Uuid,
+    ) -> anyhow::Result<Vec<NotificationDelivery>> {
         let result = self
             .conn
             .call(move |conn| {
-                let (total, successful): (i64, i64) = conn.query_row(
-                    "SELECT COUNT(*), COALESCE(SUM(success), 0) FROM checks WHERE monitor_id = ?1 AND timestamp > datetime('now', ?2)",
-                    rusqlite::params![monitor_id.to_string(), format!("-{period_hours} hours")],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                let mut stmt = conn.prepare(
+                    "SELECT incident_id, channel_key, kind, last_attempt_at, send_count FROM notification_deliveries WHERE incident_id = ?1 ORDER BY channel_key, kind",
                 )?;
-
-                let incident_count: i64 = conn.query_row(
-                    "SELECT COUNT(*) FROM incidents WHERE monitor_id = ?1 AND started_at > datetime('now', ?2)",
-                    rusqlite::params![monitor_id.to_string(), format!("-{period_hours} hours")],
-                    |row| row.get(0),
-                )?;
-
-                let total = total as u64;
-                let successful = successful as u64;
-                let uptime_percent = if total > 0 {
-                    (successful as f64 / total as f64) * 100.0
-                } else {
-                    100.0
-                };
-
-                Ok(UptimeSummary {
-                    monitor_id,
-                    period_hours,
-                    uptime_percent,
-                    total_checks: total,
-                    successful_checks: successful,
-                    incident_count: incident_count as u32,
-                    total_downtime_seconds: 0,
-                })
+                let rows = stmt
+                    .query_map(rusqlite::params![incident_id.to_string()], |row| {
+                        let incident_id: String = row.get(0)?;
+                        let kind: String = row.get(2)?;
+                        let kind = match kind.as_str() {
+                            "initial" => NotificationKind::Initial,
+                            "reminder" => NotificationKind::Reminder,
+                            "recovery" => NotificationKind::Recovery,
+                            _ => return Err(rusqlite::Error::InvalidQuery),
+                        };
+                        let last_attempt_at: String = row.get(3)?;
+                        let send_count: i64 = row.get(4)?;
+                        Ok(NotificationDelivery {
+                            incident_id: Uuid::from_str(&incident_id).map_err(serde_err)?,
+                            channel_key: row.get(1)?,
+                            kind,
+                            last_attempt_at: parse_stored_timestamp(&last_attempt_at)
+                                .map_err(serde_err)?,
+                            send_count: send_count as u32,
+                        })
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(rows)
             })
             .await?;
         Ok(result)
     }
 
+    async fn record_notification_attempt(
+        &self,
+        incident_id: Uuid,
+        channel_key: &str,
+        kind: NotificationKind,
+        attempted_at: jiff::Timestamp,
+        sent: bool,
+    ) -> anyhow::Result<()> {
+        let channel_key = channel_key.to_string();
+        self.conn
+            .call(move |conn| {
+                let tx = conn.transaction()?;
+                tx.execute(
+                    "INSERT INTO notification_deliveries (incident_id, channel_key, kind, last_attempt_at, send_count) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(incident_id, channel_key, kind) DO UPDATE SET last_attempt_at = excluded.last_attempt_at, send_count = notification_deliveries.send_count + excluded.send_count",
+                    rusqlite::params![
+                        incident_id.to_string(),
+                        channel_key,
+                        kind.as_str(),
+                        attempted_at.to_string(),
+                        if sent { 1i64 } else { 0i64 },
+                    ],
+                )?;
+                if sent {
+                    tx.execute(
+                        "UPDATE incidents SET notifications_sent = notifications_sent + 1 WHERE id = ?1",
+                        rusqlite::params![incident_id.to_string()],
+                    )?;
+                }
+                tx.commit()?;
+                Ok(())
+            })
+            .await?;
+        Ok(())
+    }
+
+    async fn get_uptime_summary(
+        &self,
+        monitor_id: Uuid,
+        period_hours: u32,
+    ) -> anyhow::Result<UptimeSummary> {
+        self.get_uptime_summary_at(monitor_id, period_hours, jiff::Timestamp::now())
+            .await
+    }
+
+    async fn get_latency_summary(
+        &self,
+        monitor_id: Uuid,
+        period_hours: u32,
+    ) -> anyhow::Result<LatencySummary> {
+        self.get_latency_summary_at(monitor_id, period_hours, jiff::Timestamp::now())
+            .await
+    }
     async fn create_user(&self, user: &User) -> anyhow::Result<()> {
         let user = user.clone();
         self.conn
@@ -689,6 +876,12 @@ fn row_to_check_result(row: &rusqlite::Row) -> rusqlite::Result<CheckResult> {
     })
 }
 
+fn parse_stored_timestamp(value: &str) -> Result<jiff::Timestamp, jiff::Error> {
+    value
+        .parse()
+        .or_else(|_| format!("{}Z", value.replace(' ', "T")).parse())
+}
+
 fn row_to_incident(row: &rusqlite::Row) -> rusqlite::Result<Incident> {
     let id_str: String = row.get(0)?;
     let monitor_id_str: String = row.get(1)?;
@@ -727,10 +920,12 @@ fn row_to_incident(row: &rusqlite::Row) -> rusqlite::Result<Incident> {
         state,
         cause,
         message,
-        started_at: started_at_str
-            .parse::<jiff::Timestamp>()
+        started_at: parse_stored_timestamp(&started_at_str).map_err(serde_err)?,
+        resolved_at: resolved_at_str
+            .as_deref()
+            .map(parse_stored_timestamp)
+            .transpose()
             .map_err(serde_err)?,
-        resolved_at: resolved_at_str.and_then(|s| s.parse::<jiff::Timestamp>().ok()),
         acknowledged: acknowledged != 0,
         notifications_sent: notifications_sent as u32,
     })
@@ -739,7 +934,479 @@ fn row_to_incident(row: &rusqlite::Row) -> rusqlite::Result<Incident> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
+    fn push_monitor() -> Monitor {
+        Monitor {
+            id: Uuid::new_v4(),
+            name: "Nightly job".to_string(),
+            monitor_type: MonitorType::Push,
+            config: MonitorConfig::Push { grace_seconds: 30 },
+            interval_seconds: 3600,
+            timeout_seconds: 0,
+            retries: 1,
+            enabled: true,
+            group: None,
+            tags: Vec::new(),
+        }
+    }
+
+    fn check_at(
+        monitor_id: Uuid,
+        timestamp: jiff::Timestamp,
+        success: bool,
+        latency_ms: u64,
+    ) -> CheckResult {
+        CheckResult {
+            monitor_id,
+            timestamp,
+            success,
+            latency_ms,
+            error: None,
+            cause: None,
+            details: CheckDetails::default(),
+        }
+    }
+
+    fn uptime_values(summary: UptimeSummary) -> (u64, u64, u32, u64, u64) {
+        (
+            summary.total_checks,
+            summary.successful_checks,
+            summary.incident_count,
+            summary.total_downtime_seconds,
+            summary.uptime_percent.to_bits(),
+        )
+    }
+
+    #[tokio::test]
+    async fn push_token_rotation_preserves_heartbeat_schedule() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        storage.migrate().await.unwrap();
+        let monitor = push_monitor();
+        storage.create_monitor(&monitor).await.unwrap();
+        let created_at = "2026-01-01T00:00:00Z".parse::<jiff::Timestamp>().unwrap();
+        let heartbeat_at = "2026-01-01T00:10:00Z".parse::<jiff::Timestamp>().unwrap();
+
+        storage
+            .set_push_token(monitor.id, "hash-one", created_at)
+            .await
+            .unwrap();
+        storage
+            .record_push_heartbeat(monitor.id, heartbeat_at)
+            .await
+            .unwrap();
+        storage
+            .set_push_token(
+                monitor.id,
+                "hash-two",
+                "2026-01-02T00:00:00Z".parse::<jiff::Timestamp>().unwrap(),
+            )
+            .await
+            .unwrap();
+
+        let record = storage.get_push_token(monitor.id).await.unwrap().unwrap();
+        assert_eq!(record.token_hash, "hash-two");
+        assert_eq!(record.created_at, created_at);
+        assert_eq!(record.last_heartbeat_at, Some(heartbeat_at));
+
+        storage.delete_push_token(monitor.id).await.unwrap();
+        assert!(storage.get_push_token(monitor.id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn deleting_monitor_deletes_push_token() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        storage.migrate().await.unwrap();
+        let monitor = push_monitor();
+        storage.create_monitor(&monitor).await.unwrap();
+        storage
+            .set_push_token(
+                monitor.id,
+                "hash",
+                "2026-01-01T00:00:00Z".parse::<jiff::Timestamp>().unwrap(),
+            )
+            .await
+            .unwrap();
+
+        storage.delete_monitor(monitor.id).await.unwrap();
+
+        assert!(storage.get_push_token(monitor.id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn acknowledgement_is_idempotent_and_rejects_resolved_or_unknown_incidents() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        storage.migrate().await.unwrap();
+        let monitor = push_monitor();
+        storage.create_monitor(&monitor).await.unwrap();
+        let ongoing = Incident::new(monitor.id, IncidentCause::Timeout, "Ongoing".to_string());
+        storage.create_incident(&ongoing).await.unwrap();
+
+        assert_eq!(
+            storage.acknowledge_incident(ongoing.id).await.unwrap(),
+            AcknowledgementOutcome::Acknowledged
+        );
+        let acknowledged = storage.get_incident(ongoing.id).await.unwrap().unwrap();
+        assert!(acknowledged.acknowledged);
+        assert!(acknowledged.resolved_at.is_none());
+        assert_eq!(acknowledged.state, MonitorState::Down);
+
+        assert_eq!(
+            storage.acknowledge_incident(ongoing.id).await.unwrap(),
+            AcknowledgementOutcome::Acknowledged
+        );
+        let repeated = storage.get_incident(ongoing.id).await.unwrap().unwrap();
+        assert!(repeated.acknowledged);
+        assert_eq!(repeated.notifications_sent, acknowledged.notifications_sent);
+        assert_eq!(repeated.resolved_at, acknowledged.resolved_at);
+
+        let resolved = Incident::new(monitor.id, IncidentCause::Timeout, "Resolved".to_string());
+        storage.create_incident(&resolved).await.unwrap();
+        storage.resolve_incident(resolved.id).await.unwrap();
+        let before = storage.get_incident(resolved.id).await.unwrap().unwrap();
+        assert!(before.resolved_at.is_some());
+        assert!(!before.acknowledged);
+        assert_eq!(
+            storage.acknowledge_incident(resolved.id).await.unwrap(),
+            AcknowledgementOutcome::Resolved
+        );
+        let after = storage.get_incident(resolved.id).await.unwrap().unwrap();
+        assert!(!after.acknowledged);
+        assert_eq!(after.resolved_at, before.resolved_at);
+
+        assert_eq!(
+            storage.acknowledge_incident(Uuid::new_v4()).await.unwrap(),
+            AcknowledgementOutcome::NotFound
+        );
+    }
+
+    #[tokio::test]
+    async fn notification_attempts_persist_schedule_and_success_counts() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        storage.migrate().await.unwrap();
+        let monitor = push_monitor();
+        storage.create_monitor(&monitor).await.unwrap();
+        let incident = Incident::new(monitor.id, IncidentCause::Timeout, "Down".to_string());
+        storage.create_incident(&incident).await.unwrap();
+        let at = |second: i64| jiff::Timestamp::from_second(1_767_225_600 + second).unwrap();
+
+        storage
+            .record_notification_attempt(
+                incident.id,
+                "webhook:hash",
+                NotificationKind::Initial,
+                at(0),
+                false,
+            )
+            .await
+            .unwrap();
+        storage
+            .record_notification_attempt(
+                incident.id,
+                "webhook:hash",
+                NotificationKind::Initial,
+                at(10),
+                true,
+            )
+            .await
+            .unwrap();
+        storage
+            .record_notification_attempt(
+                incident.id,
+                "webhook:hash",
+                NotificationKind::Reminder,
+                at(20),
+                true,
+            )
+            .await
+            .unwrap();
+        storage
+            .record_notification_attempt(
+                incident.id,
+                "webhook:hash",
+                NotificationKind::Reminder,
+                at(30),
+                false,
+            )
+            .await
+            .unwrap();
+        storage
+            .record_notification_attempt(
+                incident.id,
+                "webhook:hash",
+                NotificationKind::Recovery,
+                at(40),
+                true,
+            )
+            .await
+            .unwrap();
+
+        let deliveries = storage
+            .list_notification_deliveries(incident.id)
+            .await
+            .unwrap();
+        assert_eq!(deliveries.len(), 3);
+        let initial = deliveries
+            .iter()
+            .find(|delivery| delivery.kind == NotificationKind::Initial)
+            .unwrap();
+        assert_eq!(initial.send_count, 1);
+        assert_eq!(initial.last_attempt_at, at(10));
+        let reminder = deliveries
+            .iter()
+            .find(|delivery| delivery.kind == NotificationKind::Reminder)
+            .unwrap();
+        assert_eq!(reminder.send_count, 1);
+        assert_eq!(reminder.last_attempt_at, at(30));
+        let recovery = deliveries
+            .iter()
+            .find(|delivery| delivery.kind == NotificationKind::Recovery)
+            .unwrap();
+        assert_eq!(recovery.send_count, 1);
+        assert_eq!(
+            storage
+                .get_incident(incident.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .notifications_sent,
+            3
+        );
+    }
+
+    #[tokio::test]
+    async fn check_timing_details_survive_storage_roundtrip() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        storage.migrate().await.unwrap();
+        let monitor = push_monitor();
+        storage.create_monitor(&monitor).await.unwrap();
+        let details = CheckDetails {
+            dns_ms: Some(1),
+            connect_ms: Some(2),
+            tls_ms: None,
+            ttfb_ms: Some(4),
+            ..CheckDetails::default()
+        };
+        storage
+            .record_check(&CheckResult::success(monitor.id, 7, details))
+            .await
+            .unwrap();
+
+        let checks = storage.get_checks(monitor.id, 10).await.unwrap();
+
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].latency_ms, 7);
+        assert_eq!(checks[0].details.dns_ms, Some(1));
+        assert_eq!(checks[0].details.connect_ms, Some(2));
+        assert_eq!(checks[0].details.tls_ms, None);
+        assert_eq!(checks[0].details.ttfb_ms, Some(4));
+        let serialized = serde_json::to_value(&checks[0].details).unwrap();
+        assert!(serialized["tls_ms"].is_null());
+    }
+
+    #[tokio::test]
+    async fn latency_summary_uses_successful_checks_for_every_supported_period() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        storage.migrate().await.unwrap();
+        let monitor = push_monitor();
+        storage.create_monitor(&monitor).await.unwrap();
+
+        let empty = storage.get_latency_summary(monitor.id, 24).await.unwrap();
+        assert_eq!(empty.sample_count, 0);
+        assert_eq!(empty.p50_ms, None);
+        assert_eq!(empty.p95_ms, None);
+
+        for latency in [40, 10, 30, 20] {
+            storage
+                .record_check(&check_at(monitor.id, jiff::Timestamp::now(), true, latency))
+                .await
+                .unwrap();
+        }
+        storage
+            .record_check(&check_at(monitor.id, jiff::Timestamp::now(), false, 999))
+            .await
+            .unwrap();
+
+        for period in illuin_core::LATENCY_PERIODS_HOURS {
+            let summary = storage
+                .get_latency_summary(monitor.id, period)
+                .await
+                .unwrap();
+            assert_eq!(summary.monitor_id, monitor.id);
+            assert_eq!(summary.period_hours, period);
+            assert_eq!(summary.sample_count, 4);
+            assert_eq!(summary.p50_ms, Some(20));
+            assert_eq!(summary.p95_ms, Some(40));
+        }
+        assert!(storage.get_latency_summary(monitor.id, 1).await.is_err());
+
+        let uptime = storage.get_uptime_summary(monitor.id, 24).await.unwrap();
+        assert_eq!(uptime.total_checks, 5);
+        assert_eq!(uptime.successful_checks, 4);
+        assert_eq!(uptime.uptime_percent, 80.0);
+    }
+
+    #[tokio::test]
+    async fn latency_summary_uses_explicit_utc_boundaries() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        storage.migrate().await.unwrap();
+        let monitor = push_monitor();
+        storage.create_monitor(&monitor).await.unwrap();
+        let end = "2026-01-31T00:00:00Z".parse::<jiff::Timestamp>().unwrap();
+        let samples = [
+            ("2026-01-29T23:59:59.999Z", true, 1),
+            ("2026-01-30T00:00:00Z", true, 10),
+            ("2026-01-30T00:00:00.500Z", true, 15),
+            ("2026-01-30T23:59:59.999Z", true, 20),
+            ("2026-01-30T12:00:00Z", false, 999),
+            ("2026-01-31T00:00:00Z", true, 30),
+        ];
+        for (timestamp, success, latency) in samples {
+            storage
+                .record_check(&check_at(
+                    monitor.id,
+                    timestamp.parse().unwrap(),
+                    success,
+                    latency,
+                ))
+                .await
+                .unwrap();
+        }
+
+        let summary = storage
+            .get_latency_summary_at(monitor.id, 24, end)
+            .await
+            .unwrap();
+
+        assert_eq!(summary.sample_count, 3);
+        assert_eq!(summary.p50_ms, Some(15));
+        assert_eq!(summary.p95_ms, Some(20));
+    }
+
+    #[tokio::test]
+    async fn retention_preserves_uptime_and_reports_reduced_latency_coverage() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        storage.migrate().await.unwrap();
+        let monitor = push_monitor();
+        storage.create_monitor(&monitor).await.unwrap();
+        let now = "2026-01-31T12:30:00Z".parse::<jiff::Timestamp>().unwrap();
+        for (timestamp, success, latency) in [
+            ("2026-01-29T10:00:00Z", true, 100),
+            ("2026-01-29T10:05:00Z", true, 300),
+            ("2026-01-29T10:10:00Z", false, 999),
+            ("2026-01-30T13:00:00Z", true, 200),
+            ("2026-01-31T12:15:00Z", true, 300),
+        ] {
+            storage
+                .record_check(&check_at(
+                    monitor.id,
+                    timestamp.parse().unwrap(),
+                    success,
+                    latency,
+                ))
+                .await
+                .unwrap();
+        }
+        let mut incident = Incident::new(
+            monitor.id,
+            IncidentCause::Timeout,
+            "controlled downtime".to_string(),
+        );
+        incident.started_at = "2026-01-29T09:00:00Z".parse().unwrap();
+        incident.resolved_at = Some("2026-01-29T11:00:00Z".parse().unwrap());
+        incident.state = MonitorState::Up;
+        storage.create_incident(&incident).await.unwrap();
+
+        let mut before = HashMap::new();
+        for period in illuin_core::LATENCY_PERIODS_HOURS {
+            before.insert(
+                period,
+                uptime_values(
+                    storage
+                        .get_uptime_summary_at(monitor.id, period, now)
+                        .await
+                        .unwrap(),
+                ),
+            );
+        }
+        let latency_before = storage
+            .get_latency_summary_at(monitor.id, 168, now)
+            .await
+            .unwrap();
+        assert_eq!(latency_before.sample_count, 4);
+
+        let report = storage.enforce_retention_at(1, now).await.unwrap();
+
+        assert_eq!(report.aggregated_hours, 2);
+        assert_eq!(report.purged_checks, 3);
+        assert_eq!(storage.get_checks(monitor.id, 10).await.unwrap().len(), 2);
+        let aggregates = storage.list_hourly_aggregates(monitor.id).await.unwrap();
+        assert_eq!(aggregates.len(), 2);
+        assert_eq!(aggregates[0].total_checks, 3);
+        assert_eq!(aggregates[0].successful_checks, 2);
+        assert_eq!(aggregates[0].downtime_seconds, 3600);
+        assert_eq!(aggregates[0].latency_sample_count, 2);
+        assert_eq!(aggregates[0].latency_average_ms, Some(200));
+
+        for period in illuin_core::LATENCY_PERIODS_HOURS {
+            let after = storage
+                .get_uptime_summary_at(monitor.id, period, now)
+                .await
+                .unwrap();
+            assert_eq!(uptime_values(after), before[&period], "period {period}");
+        }
+        let latency_after = storage
+            .get_latency_summary_at(monitor.id, 168, now)
+            .await
+            .unwrap();
+        assert_eq!(latency_after.sample_count, 3);
+        assert_eq!(latency_after.p50_ms, Some(200));
+        assert_eq!(latency_after.p95_ms, Some(300));
+
+        let second = storage.enforce_retention_at(1, now).await.unwrap();
+        assert_eq!(second.aggregated_hours, 0);
+        assert_eq!(second.purged_checks, 0);
+        assert_eq!(
+            storage
+                .list_hourly_aggregates(monitor.id)
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(storage.enforce_retention_at(0, now).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn retention_uses_exact_day_boundaries() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        storage.migrate().await.unwrap();
+        let monitor = push_monitor();
+        storage.create_monitor(&monitor).await.unwrap();
+        let now = "2026-01-31T12:30:00Z".parse::<jiff::Timestamp>().unwrap();
+        for timestamp in [
+            "2026-01-30T12:29:59.999999999Z",
+            "2026-01-30T12:30:00Z",
+            "2026-01-31T12:00:00Z",
+        ] {
+            storage
+                .record_check(&check_at(monitor.id, timestamp.parse().unwrap(), true, 10))
+                .await
+                .unwrap();
+        }
+
+        let report = storage.enforce_retention_at(1, now).await.unwrap();
+
+        assert_eq!(report.purged_checks, 1);
+        let remaining = storage.get_checks(monitor.id, 10).await.unwrap();
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining
+            .iter()
+            .any(|check| check.timestamp == "2026-01-30T12:30:00Z".parse().unwrap()));
+        assert!(remaining
+            .iter()
+            .any(|check| check.timestamp == "2026-01-31T12:00:00Z".parse().unwrap()));
+    }
     async fn setup() -> SqliteStorage {
         let storage = SqliteStorage::new_in_memory()
             .await

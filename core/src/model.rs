@@ -2,7 +2,10 @@
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::fmt;
+use std::{
+    fmt,
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+};
 use uuid::Uuid;
 
 /// Type of monitor check.
@@ -76,6 +79,48 @@ impl MonitorState {
     pub fn is_down(&self) -> bool {
         matches!(self, MonitorState::Down)
     }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MaintenanceRecurrence {
+    #[default]
+    None,
+    Daily,
+    Weekly,
+}
+
+impl MaintenanceRecurrence {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Daily => "daily",
+            Self::Weekly => "weekly",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MaintenanceWindow {
+    #[serde(default)]
+    pub id: Uuid,
+    pub name: String,
+    #[serde(default)]
+    pub monitor_id: Option<Uuid>,
+    #[serde(default)]
+    pub group: Option<String>,
+    pub start: jiff::Timestamp,
+    pub end: jiff::Timestamp,
+    #[serde(default)]
+    pub recurrence: MaintenanceRecurrence,
+    pub timezone: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MaintenanceState {
+    pub monitor_id: Uuid,
+    pub window_id: Uuid,
+    pub previous_state: MonitorState,
 }
 
 /// Root cause of an incident.
@@ -161,12 +206,14 @@ impl Monitor {
             errors.push("Interval cannot exceed 24 hours (86400 seconds)".to_string());
         }
 
-        if self.timeout_seconds == 0 {
-            errors.push("Timeout must be at least 1 second".to_string());
-        }
+        if !matches!(&self.config, MonitorConfig::Push { .. }) {
+            if self.timeout_seconds == 0 {
+                errors.push("Timeout must be at least 1 second".to_string());
+            }
 
-        if self.timeout_seconds > self.interval_seconds {
-            errors.push("Timeout cannot exceed interval".to_string());
+            if self.timeout_seconds > self.interval_seconds {
+                errors.push("Timeout cannot exceed interval".to_string());
+            }
         }
 
         if self.retries == 0 {
@@ -206,6 +253,69 @@ impl Monitor {
                     errors.push("ICMP loss tolerance cannot exceed 100%".to_string());
                 }
             }
+            MonitorConfig::Tls { host, port, .. } => {
+                if host.trim().is_empty() {
+                    errors.push("TLS host cannot be empty".to_string());
+                }
+                if host.contains("://") {
+                    errors.push("TLS host must not include a URL scheme".to_string());
+                }
+                if *port == 0 {
+                    errors.push("TLS port cannot be 0".to_string());
+                }
+            }
+            MonitorConfig::Dns {
+                host,
+                record_type,
+                expected_value,
+                resolver,
+            } => {
+                if host.trim().is_empty() {
+                    errors.push("DNS host cannot be empty".to_string());
+                }
+                if let Some(resolver) = resolver {
+                    if resolver.parse::<SocketAddr>().is_err() {
+                        errors.push(
+                            "DNS resolver must be a valid IP:port socket address".to_string(),
+                        );
+                    }
+                }
+                if let Some(expected) = expected_value {
+                    match record_type {
+                        DnsRecordType::A => {
+                            if expected.parse::<Ipv4Addr>().is_err() {
+                                errors.push(
+                                    "Expected A record value must be a valid IPv4 address"
+                                        .to_string(),
+                                );
+                            }
+                        }
+                        DnsRecordType::Aaaa => {
+                            if expected.parse::<Ipv6Addr>().is_err() {
+                                errors.push(
+                                    "Expected AAAA record value must be a valid IPv6 address"
+                                        .to_string(),
+                                );
+                            }
+                        }
+                        DnsRecordType::Cname => {
+                            if expected.trim().is_empty() {
+                                errors.push(
+                                    "Expected CNAME record value cannot be empty".to_string(),
+                                );
+                            }
+                        }
+                        DnsRecordType::Txt => {}
+                    }
+                }
+            }
+            MonitorConfig::Push { grace_seconds } => {
+                if *grace_seconds > 86400 {
+                    errors.push(
+                        "Push grace period cannot exceed 24 hours (86400 seconds)".to_string(),
+                    );
+                }
+            }
         }
 
         if errors.is_empty() {
@@ -213,6 +323,35 @@ impl Monitor {
         } else {
             Err(errors)
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+pub enum DnsRecordType {
+    #[serde(rename = "A")]
+    A,
+    #[serde(rename = "AAAA")]
+    Aaaa,
+    #[serde(rename = "CNAME")]
+    Cname,
+    #[serde(rename = "TXT")]
+    Txt,
+}
+
+impl DnsRecordType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::A => "A",
+            Self::Aaaa => "AAAA",
+            Self::Cname => "CNAME",
+            Self::Txt => "TXT",
+        }
+    }
+}
+
+impl fmt::Display for DnsRecordType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
@@ -250,6 +389,22 @@ pub enum MonitorConfig {
         #[serde(default = "default_loss_tolerance")]
         loss_tolerance_percent: u8,
     },
+    Tls {
+        host: String,
+        port: u16,
+        #[serde(default = "default_tls_warning_days")]
+        warning_days: u32,
+    },
+    Dns {
+        host: String,
+        record_type: DnsRecordType,
+        expected_value: Option<String>,
+        resolver: Option<String>,
+    },
+    Push {
+        #[serde(default = "default_push_grace")]
+        grace_seconds: u64,
+    },
 }
 
 fn default_http_status() -> Option<u16> {
@@ -266,6 +421,12 @@ fn default_packet_count() -> u32 {
 }
 fn default_loss_tolerance() -> u8 {
     0
+}
+fn default_push_grace() -> u64 {
+    30
+}
+fn default_tls_warning_days() -> u32 {
+    21
 }
 
 /// Result of a single check execution.
@@ -321,6 +482,8 @@ pub struct CheckDetails {
     pub connect_ms: Option<u64>,
     pub tls_ms: Option<u64>,
     pub ttfb_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<MonitorState>,
     #[serde(default)]
     pub extra: std::collections::HashMap<String, String>,
 }
@@ -372,6 +535,62 @@ impl Incident {
         let end = self.resolved_at.unwrap_or_else(jiff::Timestamp::now);
         (end.as_second() - self.started_at.as_second()) as f64
     }
+}
+
+pub const LATENCY_PERIODS_HOURS: [u32; 4] = [24, 168, 720, 2160];
+
+pub fn is_supported_latency_period(period_hours: u32) -> bool {
+    LATENCY_PERIODS_HOURS.contains(&period_hours)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LatencySummary {
+    pub monitor_id: Uuid,
+    pub period_hours: u32,
+    pub sample_count: u64,
+    pub p50_ms: Option<u64>,
+    pub p95_ms: Option<u64>,
+}
+
+impl LatencySummary {
+    pub fn from_latencies(monitor_id: Uuid, period_hours: u32, mut latencies: Vec<u64>) -> Self {
+        latencies.sort_unstable();
+        let sample_count = latencies.len() as u64;
+        let p50_ms = nearest_rank(&latencies, 50);
+        let p95_ms = nearest_rank(&latencies, 95);
+        Self {
+            monitor_id,
+            period_hours,
+            sample_count,
+            p50_ms,
+            p95_ms,
+        }
+    }
+}
+
+fn nearest_rank(sorted_latencies: &[u64], percentile: usize) -> Option<u64> {
+    if sorted_latencies.is_empty() {
+        return None;
+    }
+    let rank = (sorted_latencies.len() * percentile).div_ceil(100);
+    sorted_latencies.get(rank - 1).copied()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HourlyAggregate {
+    pub monitor_id: Uuid,
+    pub hour_start: jiff::Timestamp,
+    pub total_checks: u64,
+    pub successful_checks: u64,
+    pub downtime_seconds: u64,
+    pub latency_sample_count: u64,
+    pub latency_average_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RetentionReport {
+    pub aggregated_hours: u64,
+    pub purged_checks: u64,
 }
 
 /// Uptime summary for a monitor over a period.
@@ -609,6 +828,45 @@ mod tests {
     }
 
     #[test]
+    fn test_latency_summary_uses_nearest_rank() {
+        let id = Uuid::new_v4();
+        let summary = LatencySummary::from_latencies(id, 24, vec![40, 10, 30, 20]);
+        assert_eq!(summary.sample_count, 4);
+        assert_eq!(summary.p50_ms, Some(20));
+        assert_eq!(summary.p95_ms, Some(40));
+
+        let twenty = LatencySummary::from_latencies(id, 24, (1..=20).rev().collect());
+        assert_eq!(twenty.p50_ms, Some(10));
+        assert_eq!(twenty.p95_ms, Some(19));
+
+        let twenty_one = LatencySummary::from_latencies(id, 24, (1..=21).rev().collect());
+        assert_eq!(twenty_one.p50_ms, Some(11));
+        assert_eq!(twenty_one.p95_ms, Some(20));
+    }
+
+    #[test]
+    fn test_latency_summary_handles_empty_and_single_samples() {
+        let id = Uuid::new_v4();
+        let empty = LatencySummary::from_latencies(id, 24, Vec::new());
+        assert_eq!(empty.sample_count, 0);
+        assert_eq!(empty.p50_ms, None);
+        assert_eq!(empty.p95_ms, None);
+        assert_eq!(
+            serde_json::to_value(&empty).unwrap()["p50_ms"],
+            serde_json::Value::Null
+        );
+
+        let single = LatencySummary::from_latencies(id, 24, vec![42]);
+        assert_eq!(single.sample_count, 1);
+        assert_eq!(single.p50_ms, Some(42));
+        assert_eq!(single.p95_ms, Some(42));
+        assert!(LATENCY_PERIODS_HOURS
+            .into_iter()
+            .all(is_supported_latency_period));
+        assert!(!is_supported_latency_period(1));
+    }
+
+    #[test]
     fn test_incident_lifecycle() {
         let monitor_id = Uuid::new_v4();
         let mut incident = Incident::new(
@@ -654,5 +912,111 @@ mod tests {
             MonitorConfig::Http { url, .. } => assert_eq!(url, "https://example.com"),
             _ => panic!("Expected Http config"),
         }
+    }
+
+    #[test]
+    fn test_monitor_config_push_serde_defaults() {
+        let config: MonitorConfig = serde_json::from_str(r#"{"type":"push"}"#).unwrap();
+        match config {
+            MonitorConfig::Push { grace_seconds } => assert_eq!(grace_seconds, 30),
+            _ => panic!("Expected Push config"),
+        }
+    }
+
+    #[test]
+    fn test_push_validation_checks_grace_without_requiring_timeout() {
+        let mut monitor = Monitor::new(
+            "Push".to_string(),
+            MonitorType::Push,
+            MonitorConfig::Push { grace_seconds: 30 },
+        );
+        monitor.timeout_seconds = 0;
+        assert!(monitor.validate().is_ok());
+
+        monitor.config = MonitorConfig::Push {
+            grace_seconds: 86401,
+        };
+        assert!(monitor
+            .validate()
+            .unwrap_err()
+            .iter()
+            .any(|error| error.contains("grace period")));
+    }
+
+    #[test]
+    fn test_monitor_config_dns_serde() {
+        let config: MonitorConfig = serde_json::from_str(
+            r#"{"type":"dns","host":"example.com","record_type":"AAAA","expected_value":"2001:db8::1","resolver":"127.0.0.1:5353"}"#,
+        )
+        .unwrap();
+        match config {
+            MonitorConfig::Dns {
+                host,
+                record_type,
+                expected_value,
+                resolver,
+            } => {
+                assert_eq!(host, "example.com");
+                assert_eq!(record_type, DnsRecordType::Aaaa);
+                assert_eq!(expected_value.as_deref(), Some("2001:db8::1"));
+                assert_eq!(resolver.as_deref(), Some("127.0.0.1:5353"));
+            }
+            _ => panic!("Expected Dns config"),
+        }
+    }
+
+    #[test]
+    fn test_dns_validation_checks_host_resolver_and_expected_value() {
+        let mut monitor = Monitor::new(
+            "DNS".to_string(),
+            MonitorType::Dns,
+            MonitorConfig::Dns {
+                host: "example.com".to_string(),
+                record_type: DnsRecordType::A,
+                expected_value: Some("192.0.2.1".to_string()),
+                resolver: None,
+            },
+        );
+        assert!(monitor.validate().is_ok());
+
+        monitor.config = MonitorConfig::Dns {
+            host: String::new(),
+            record_type: DnsRecordType::A,
+            expected_value: Some("not-an-ip".to_string()),
+            resolver: Some("localhost".to_string()),
+        };
+        let errors = monitor.validate().unwrap_err();
+        assert!(errors.iter().any(|error| error.contains("host")));
+        assert!(errors.iter().any(|error| error.contains("IP:port")));
+        assert!(errors.iter().any(|error| error.contains("IPv4")));
+    }
+
+    #[test]
+    fn test_monitor_config_tls_defaults_and_validation() {
+        let config: MonitorConfig =
+            serde_json::from_str(r#"{"type":"tls","host":"localhost","port":443}"#).unwrap();
+        match &config {
+            MonitorConfig::Tls {
+                host,
+                port,
+                warning_days,
+            } => {
+                assert_eq!(host, "localhost");
+                assert_eq!(*port, 443);
+                assert_eq!(*warning_days, 21);
+            }
+            _ => panic!("Expected Tls config"),
+        }
+
+        let mut monitor = Monitor::new("TLS".to_string(), MonitorType::Tls, config);
+        assert!(monitor.validate().is_ok());
+        monitor.config = MonitorConfig::Tls {
+            host: "https://localhost".to_string(),
+            port: 0,
+            warning_days: 21,
+        };
+        let errors = monitor.validate().unwrap_err();
+        assert!(errors.iter().any(|error| error.contains("scheme")));
+        assert!(errors.iter().any(|error| error.contains("port")));
     }
 }

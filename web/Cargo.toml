@@ -10,6 +10,7 @@ repository.workspace = true
 illuin-core = { path = "../core" }
 illuin-checker = { path = "../checker" }
 illuin-storage = { path = "../storage" }
+illuin-notify = { path = "../notify" }
 tokio.workspace = true
 tracing.workspace = true
 anyhow.workspace = true
@@ -22,14 +23,15 @@ uuid.workspace = true
 jiff.workspace = true
 rmcp = { version = "3.17.1", default-features = false, features = ["macros", "transport-streamable-http-server"] }
 schemars = "1"
+sha2 = "0.10"
 subtle = "2"
 url = "2"
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
 reqwest.workspace = true
 argon2 = "0.5"
 password-hash = { version = "0.5", features = ["getrandom"] }
-sha2 = "0.10"
 
 [dev-dependencies]
+async-trait.workspace = true
 rand = "0.10"
 rsa = "0.10"
