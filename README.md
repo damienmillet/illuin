@@ -236,6 +236,14 @@ Owners and admins can create, edit, delete, pause, resume, and run monitors from
 
 Credential fields are never populated on edit. Leave them blank to preserve existing values, or use the explicit clear checkboxes to remove basic auth or headers. Sensitive URLs are never displayed. Push tokens are shown only once immediately after creation.
 
+## Live dashboard refresh
+
+The private dashboard refreshes only its server-rendered monitor-status fragment every 5 seconds through `GET /monitors/status`; it does not reload the whole page. The fragment request carries the active `q`, `group`, and `status` query parameters, while the filter form remains outside the swapped region, so applied filters and unsubmitted form edits are preserved. Status membership is re-evaluated from SQLite on every refresh.
+
+Automatic updates use `aria-live="off"` to avoid repeated screen-reader announcements. The keyboard-accessible **Refresh statuses** link provides an on-demand update with a polite status announcement, restores focus if a swap replaces the focused monitor action, and falls back to a full filtered-page reload when JavaScript is unavailable.
+
+HTMX 2.0.4 and its Zero-Clause BSD license are embedded in the application binary and served from `/assets/htmx.min.js` and `/assets/htmx.LICENSE.txt`. The dashboard has no CDN or other external runtime-asset dependency, including when the binary is moved to a clean directory. See [third-party runtime asset notices](web/assets/THIRD_PARTY_NOTICES.md) for sources and SHA-256 hashes.
+
 ## Dashboard Authentication
 
 The dashboard uses user accounts with cookie-based sessions. Roles are enforced server-side on both dashboard and REST routes; hiding a button is never the security control.
@@ -976,7 +984,7 @@ Releases are automated via [release-please](https://github.com/googleapis/releas
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE). Third-party runtime assets and their licenses are listed in [THIRD_PARTY_NOTICES.md](web/assets/THIRD_PARTY_NOTICES.md).
 
 ## Name Origin
 
