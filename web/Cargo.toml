@@ -30,6 +30,7 @@ jsonwebtoken = { version = "12", default-features = false, features = ["rust_cry
 reqwest.workspace = true
 argon2 = "0.5"
 password-hash = { version = "0.5", features = ["getrandom"] }
+rust-i18n = "4.2.4"
 
 [dev-dependencies]
 async-trait.workspace = true

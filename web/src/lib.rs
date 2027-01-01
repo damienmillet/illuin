@@ -6,6 +6,7 @@ pub mod auth;
 pub mod authorization;
 pub mod dashboard;
 pub mod health;
+pub(crate) mod i18n;
 pub mod latency;
 pub mod mcp;
 pub(crate) mod monitor_dashboard;
@@ -14,6 +15,8 @@ pub mod public_metrics;
 pub mod runtime;
 pub mod status_pages;
 pub mod users;
+
+rust_i18n::i18n!("locales", fallback = "en");
 
 use auth::AuthConfig;
 use axum::{
