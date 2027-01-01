@@ -7,6 +7,7 @@ async fn main() -> anyhow::Result<()> {
     let args = cli::Cli::parse();
 
     match args.command {
+        Some(cli::Commands::Backup(backup_args)) => cli::backup::run(backup_args).await,
         Some(cli::Commands::Check(check_args)) => match cli::check::run(check_args).await {
             Ok(code) => std::process::exit(code),
             Err(error) => {

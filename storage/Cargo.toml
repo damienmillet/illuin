@@ -12,10 +12,12 @@ tokio.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
+serde.workspace = true
 uuid.workspace = true
 jiff.workspace = true
 rusqlite = { version = "0.32", features = ["bundled", "uuid"] }
 tokio-rusqlite = "0.6"
+url = "2"
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -66,6 +66,7 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
 
     let storage = Arc::new(SqliteStorage::new(&db_path).await?);
     storage.migrate().await?;
+    let restored_settings = storage.backup_settings().await?;
     tracing::info!("Database migrated");
 
     let storage: Arc<dyn Storage> = storage;
@@ -79,14 +80,20 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
         );
     }
 
-    let retention_days = config
-        .as_ref()
-        .map_or(90, |config| config.database.retention_days);
-    let reminder_interval = Duration::from_secs(
+    let retention_days = restored_settings.retention_days.unwrap_or_else(|| {
         config
             .as_ref()
-            .map_or(ReminderConfig::default().interval_seconds, |config| {
-                config.reminders.interval_seconds
+            .map_or(90, |config| config.database.retention_days)
+    });
+    let reminder_interval = Duration::from_secs(
+        restored_settings
+            .reminder_interval_seconds
+            .unwrap_or_else(|| {
+                config
+                    .as_ref()
+                    .map_or(ReminderConfig::default().interval_seconds, |config| {
+                        config.reminders.interval_seconds
+                    })
             }),
     );
     let notification_configs = config
@@ -124,6 +131,7 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
         .host
         .clone()
         .or_else(|| std::env::var("ILLUIN_HOST").ok())
+        .or_else(|| restored_settings.server_host.clone())
         .or_else(|| config.as_ref().map(|config| config.server.host.clone()))
         .unwrap_or_else(|| "127.0.0.1".to_string());
     let port = args
@@ -133,6 +141,7 @@ pub async fn run(args: ServeArgs) -> anyhow::Result<()> {
                 .ok()
                 .and_then(|p| p.parse::<u16>().ok())
         })
+        .or(restored_settings.server_port)
         .or_else(|| config.as_ref().map(|config| config.server.port))
         .unwrap_or(8080);
 
