@@ -6,7 +6,7 @@
 use async_trait::async_trait;
 use illuin_core::{
     CheckResult, HourlyAggregate, Incident, LatencySummary, MaintenanceState, MaintenanceWindow,
-    Monitor, MonitorState, RetentionReport, UptimeSummary, User,
+    Monitor, MonitorState, RetentionReport, StatusPage, StatusPageMonitor, UptimeSummary, User,
 };
 use uuid::Uuid;
 
@@ -186,6 +186,36 @@ pub trait Storage: Send + Sync {
         monitor_id: Uuid,
         period_hours: u32,
     ) -> anyhow::Result<LatencySummary>;
+
+    // --- Status pages ---
+
+    /// Create a status page and its ordered monitor associations atomically.
+    async fn create_status_page(
+        &self,
+        page: &StatusPage,
+        monitors: &[StatusPageMonitor],
+    ) -> anyhow::Result<()>;
+
+    async fn get_status_page(&self, id: Uuid) -> anyhow::Result<Option<StatusPage>>;
+
+    async fn get_status_page_by_slug(&self, slug: &str) -> anyhow::Result<Option<StatusPage>>;
+
+    async fn list_status_pages(&self) -> anyhow::Result<Vec<StatusPage>>;
+
+    /// Update a status page and replace its ordered monitor associations atomically.
+    async fn update_status_page(
+        &self,
+        page: &StatusPage,
+        monitors: &[StatusPageMonitor],
+    ) -> anyhow::Result<()>;
+
+    /// Delete a status page and cascade to its monitor associations.
+    async fn delete_status_page(&self, id: Uuid) -> anyhow::Result<()>;
+
+    async fn list_status_page_monitors(
+        &self,
+        status_page_id: Uuid,
+    ) -> anyhow::Result<Vec<StatusPageMonitor>>;
 
     // --- Users & sessions ---
 

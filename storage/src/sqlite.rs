@@ -5,6 +5,7 @@
 
 mod aggregates;
 mod maintenance;
+mod status_pages;
 
 use crate::migrations::MIGRATIONS;
 use crate::trait_def::{
@@ -14,7 +15,7 @@ use async_trait::async_trait;
 use illuin_core::{
     CheckDetails, CheckResult, HourlyAggregate, Incident, IncidentCause, LatencySummary,
     MaintenanceState, MaintenanceWindow, Monitor, MonitorConfig, MonitorState, MonitorType,
-    RetentionReport, UptimeSummary, User, UserRole,
+    RetentionReport, StatusPage, StatusPageMonitor, UptimeSummary, User, UserRole,
 };
 use rusqlite::OptionalExtension;
 use std::path::Path;
@@ -601,6 +602,45 @@ impl Storage for SqliteStorage {
         self.get_latency_summary_at(monitor_id, period_hours, jiff::Timestamp::now())
             .await
     }
+    async fn create_status_page(
+        &self,
+        page: &StatusPage,
+        monitors: &[StatusPageMonitor],
+    ) -> anyhow::Result<()> {
+        Self::create_status_page(self, page, monitors).await
+    }
+
+    async fn get_status_page(&self, id: Uuid) -> anyhow::Result<Option<StatusPage>> {
+        Self::get_status_page(self, id).await
+    }
+
+    async fn get_status_page_by_slug(&self, slug: &str) -> anyhow::Result<Option<StatusPage>> {
+        Self::get_status_page_by_slug(self, slug).await
+    }
+
+    async fn list_status_pages(&self) -> anyhow::Result<Vec<StatusPage>> {
+        Self::list_status_pages(self).await
+    }
+
+    async fn update_status_page(
+        &self,
+        page: &StatusPage,
+        monitors: &[StatusPageMonitor],
+    ) -> anyhow::Result<()> {
+        Self::update_status_page(self, page, monitors).await
+    }
+
+    async fn delete_status_page(&self, id: Uuid) -> anyhow::Result<()> {
+        Self::delete_status_page(self, id).await
+    }
+
+    async fn list_status_page_monitors(
+        &self,
+        status_page_id: Uuid,
+    ) -> anyhow::Result<Vec<StatusPageMonitor>> {
+        Self::list_status_page_monitors(self, status_page_id).await
+    }
+
     async fn create_user(&self, user: &User) -> anyhow::Result<()> {
         let user = user.clone();
         self.conn
