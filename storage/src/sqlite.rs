@@ -4,6 +4,7 @@
 //! sequentially on a single connection task to avoid concurrent write issues.
 
 mod aggregates;
+mod api_tokens;
 mod maintenance;
 #[cfg(test)]
 mod monitor_filters;
@@ -12,7 +13,8 @@ mod status_timeline;
 
 use crate::migrations::MIGRATIONS;
 use crate::trait_def::{
-    AcknowledgementOutcome, NotificationDelivery, NotificationKind, PushTokenRecord, Storage,
+    AcknowledgementOutcome, ApiTokenRecord, NotificationDelivery, NotificationKind,
+    PushTokenRecord, Storage,
 };
 use async_trait::async_trait;
 use illuin_core::{
@@ -654,6 +656,22 @@ impl Storage for SqliteStorage {
         status_page_id: Uuid,
     ) -> anyhow::Result<Vec<StatusPageMonitor>> {
         Self::list_status_page_monitors(self, status_page_id).await
+    }
+
+    async fn create_api_token(&self, token: &ApiTokenRecord) -> anyhow::Result<()> {
+        Self::create_api_token(self, token).await
+    }
+
+    async fn list_api_tokens(&self) -> anyhow::Result<Vec<ApiTokenRecord>> {
+        Self::list_api_tokens(self).await
+    }
+
+    async fn revoke_api_token(
+        &self,
+        id: Uuid,
+        revoked_at: jiff::Timestamp,
+    ) -> anyhow::Result<bool> {
+        Self::revoke_api_token(self, id, revoked_at).await
     }
 
     async fn create_user(&self, user: &User) -> anyhow::Result<()> {

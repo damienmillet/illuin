@@ -9,5 +9,6 @@ pub mod trait_def;
 
 pub use sqlite::SqliteStorage;
 pub use trait_def::{
-    AcknowledgementOutcome, NotificationDelivery, NotificationKind, PushTokenRecord, Storage,
+    AcknowledgementOutcome, ApiTokenRecord, ApiTokenScope, NotificationDelivery, NotificationKind,
+    PushTokenRecord, Storage,
 };

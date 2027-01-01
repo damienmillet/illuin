@@ -25,6 +25,31 @@ pub enum AcknowledgementOutcome {
     Resolved,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiTokenScope {
+    Read,
+    Write,
+}
+
+impl ApiTokenScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiTokenRecord {
+    pub id: Uuid,
+    pub name: String,
+    pub token_hash: String,
+    pub scope: ApiTokenScope,
+    pub created_at: jiff::Timestamp,
+    pub revoked_at: Option<jiff::Timestamp>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NotificationKind {
     Initial,
@@ -249,6 +274,13 @@ pub trait Storage: Send + Sync {
         &self,
         status_page_id: Uuid,
     ) -> anyhow::Result<Vec<StatusPageMonitor>>;
+
+    // --- Scoped API tokens ---
+
+    async fn create_api_token(&self, token: &ApiTokenRecord) -> anyhow::Result<()>;
+    async fn list_api_tokens(&self) -> anyhow::Result<Vec<ApiTokenRecord>>;
+    async fn revoke_api_token(&self, id: Uuid, revoked_at: jiff::Timestamp)
+        -> anyhow::Result<bool>;
 
     // --- Users & sessions ---
 
