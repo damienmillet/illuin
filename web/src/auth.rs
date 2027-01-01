@@ -7,6 +7,7 @@
 
 use crate::{
     authorization::{allows, dashboard_permission, Access},
+    i18n::text,
     AppState,
 };
 use argon2::password_hash::rand_core::OsRng;
@@ -25,6 +26,10 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 use uuid::Uuid;
+
+fn tr_html(key: &'static str) -> String {
+    escape_html(text(key).as_ref())
+}
 
 /// Name of the session cookie.
 pub const SESSION_COOKIE: &str = "illuin_session";
@@ -251,9 +256,10 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Response {
 }
 
 fn login_error() -> Response {
+    let message = text("auth.invalid_credentials");
     (
         StatusCode::UNAUTHORIZED,
-        Html(login_html(Some("Invalid username or password"))),
+        Html(login_html(Some(message.as_ref()))),
     )
         .into_response()
 }
@@ -289,6 +295,11 @@ fn login_html(error: Option<&str>) -> String {
             )
         })
         .unwrap_or_default();
+    let page_title = tr_html("auth.page_title");
+    let subtitle = tr_html("auth.subtitle");
+    let username = tr_html("auth.username");
+    let password = tr_html("auth.password");
+    let sign_in = tr_html("auth.sign_in");
 
     format!(
         r#"<!DOCTYPE html>
@@ -296,7 +307,7 @@ fn login_html(error: Option<&str>) -> String {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Illuin — Sign in</title>
+    <title>{page_title}</title>
     <style>
         :root {{ color-scheme: light dark; }}
         * {{ box-sizing: border-box; margin: 0; padding: 0; }}
@@ -316,16 +327,16 @@ fn login_html(error: Option<&str>) -> String {
 </head>
 <body>
     <h1>Illuin</h1>
-    <p class="subtitle">Sign in to the dashboard</p>
+    <p class="subtitle">{subtitle}</p>
     {error_block}
     <form method="post" action="/login">
-        <label>Username
+        <label>{username}
             <input type="text" name="username" autocomplete="username" required autofocus>
         </label>
-        <label>Password
+        <label>{password}
             <input type="password" name="password" autocomplete="current-password" required>
         </label>
-        <button type="submit">Sign in</button>
+        <button type="submit">{sign_in}</button>
     </form>
 </body>
 </html>"#

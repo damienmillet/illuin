@@ -1,6 +1,7 @@
 //! Server-rendered dashboard.
 
 use crate::auth::{escape_html, AuthContext};
+use crate::i18n::text;
 use crate::monitor_dashboard::{
     confirm_delete_monitor, create_monitor, delete_monitor, edit_monitor, new_monitor,
     pause_monitor, resume_monitor, run_monitor_check, update_monitor,
@@ -13,12 +14,18 @@ use axum::{
     routing::{get, post},
     Extension, Router,
 };
-use illuin_core::{Monitor, MonitorFilter, MonitorState, MonitorStatusFilter};
+use illuin_core::{Monitor, MonitorFilter, MonitorState, MonitorStatusFilter, MonitorType};
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 const HTMX_JS: &str = include_str!("../assets/htmx-2.0.4.min.js");
 const HTMX_LICENSE: &str = include_str!("../assets/HTMX-LICENSE.txt");
+
+fn tr_html(key: &'static str) -> String {
+    escape_html(text(key).as_ref())
+}
+
 const DASHBOARD_SCRIPT: &str = r#"
 (function () {
   var focusedActionId = null;
@@ -38,9 +45,10 @@ const DASHBOARD_SCRIPT: &str = r#"
   });
   document.body.addEventListener("htmx:afterRequest", function (event) {
     if (event.detail.elt.id !== "refresh-statuses") { return; }
-    document.getElementById("refresh-feedback").textContent = event.detail.successful
-      ? "Monitor statuses updated."
-      : "Monitor statuses could not be updated. Try again.";
+    var feedback = document.getElementById("refresh-feedback");
+    feedback.textContent = event.detail.successful
+      ? feedback.getAttribute("data-success")
+      : feedback.getAttribute("data-error");
   });
 }());
 "#;
@@ -92,26 +100,37 @@ pub(crate) fn auth_bar(ctx: &AuthContext) -> String {
     match ctx {
         AuthContext::Authenticated(user) => {
             let users_link = if user.role.can_manage_users() {
-                r#"<a href="/dashboard/users">Manage users</a>"#
+                format!(
+                    r#"<a href="/dashboard/users">{}</a>"#,
+                    tr_html("auth.manage_users")
+                )
             } else {
-                ""
+                String::new()
             };
+            let signed_in_as = tr_html("auth.signed_in_as");
+            let sign_out = tr_html("auth.sign_out");
+            let username = escape_html(&user.username);
+            let role = user.role;
             format!(
                 r#"<div class="auth-bar">
-            <span>Signed in as <strong>{}</strong> ({})</span>
-            {}
-            <form method="post" action="/logout"><button type="submit" class="link-button">Sign out</button></form>
-        </div>"#,
-                escape_html(&user.username),
-                user.role,
-                users_link
+            <span>{signed_in_as} <strong>{username}</strong> ({role})</span>
+            {users_link}
+            <form method="post" action="/logout"><button type="submit" class="link-button">{sign_out}</button></form>
+        </div>"#
             )
         }
-        AuthContext::SetupMode => r#"<div class="setup-banner" role="alert">
-            <strong>Setup mode:</strong> no user account exists yet, so this dashboard is unprotected.
-            Create one with <code>illuin user add &lt;username&gt;</code> on the server to enable authentication.
+        AuthContext::SetupMode => {
+            let title = tr_html("auth.setup_title");
+            let description = tr_html("auth.setup_description");
+            let create = tr_html("auth.setup_create");
+            let suffix = tr_html("auth.setup_suffix");
+            format!(
+                r#"<div class="setup-banner" role="alert">
+            <strong>{title}</strong> {description}
+            {create} <code>illuin user add &lt;username&gt;</code> {suffix}
         </div>"#
-            .to_string(),
+            )
+        }
     }
 }
 
@@ -215,21 +234,47 @@ async fn load_cards(
     Ok(cards)
 }
 
-fn status(monitor: &Monitor, state: MonitorState) -> (&'static str, &'static str) {
+fn status(monitor: &Monitor, state: MonitorState) -> (&'static str, Cow<'static, str>) {
     if !monitor.enabled {
-        return ("paused", "Paused");
+        return ("paused", text("dashboard.status.paused"));
     }
     match state {
-        MonitorState::Up => ("up", "Up"),
-        MonitorState::Down => ("down", "Down"),
-        MonitorState::Degraded => ("degraded", "Degraded"),
-        MonitorState::Maintenance => ("maintenance", "Maintenance"),
+        MonitorState::Up => ("up", text("dashboard.status.up")),
+        MonitorState::Down => ("down", text("dashboard.status.down")),
+        MonitorState::Degraded => ("degraded", text("dashboard.status.degraded")),
+        MonitorState::Maintenance => ("maintenance", text("dashboard.status.maintenance")),
+    }
+}
+
+fn monitor_type_name(monitor_type: MonitorType) -> Cow<'static, str> {
+    match monitor_type {
+        MonitorType::Http => text("dashboard.type.http"),
+        MonitorType::Tcp => text("dashboard.type.tcp"),
+        MonitorType::Icmp => text("dashboard.type.icmp"),
+        MonitorType::Tls => text("dashboard.type.tls"),
+        MonitorType::Dns => text("dashboard.type.dns"),
+        MonitorType::Push => text("dashboard.type.push"),
+        _ => Cow::Owned(format!("{monitor_type:?}")),
+    }
+}
+
+fn status_filter_name(status: MonitorStatusFilter) -> Cow<'static, str> {
+    match status {
+        MonitorStatusFilter::Up => text("dashboard.filter.up"),
+        MonitorStatusFilter::Down => text("dashboard.filter.down"),
+        MonitorStatusFilter::Degraded => text("dashboard.filter.degraded"),
+        MonitorStatusFilter::Maintenance => text("dashboard.filter.maintenance"),
+        MonitorStatusFilter::Paused => text("dashboard.filter.paused"),
     }
 }
 
 fn render_groups(cards: &[(Monitor, MonitorState)], can_write: bool) -> String {
     if cards.is_empty() {
-        return r#"<p class="empty-results">No monitors match these filters. <a id="clear-filters" href="/">Clear filters</a>.</p>"#.to_string();
+        let empty = tr_html("dashboard.filters.empty");
+        let clear = tr_html("dashboard.filters.clear");
+        return format!(
+            r#"<p class="empty-results">{empty} <a id="clear-filters" href="/">{clear}</a>.</p>"#
+        );
     }
     let mut groups = BTreeMap::<String, Vec<&(Monitor, MonitorState)>>::new();
     for card in cards {
@@ -242,23 +287,35 @@ fn render_groups(cards: &[(Monitor, MonitorState)], can_write: bool) -> String {
         .into_iter()
         .map(|(group, cards)| {
             let heading = if group.is_empty() {
-                "Ungrouped".to_string()
+                tr_html("dashboard.filters.ungrouped")
             } else {
                 escape_html(&group)
             };
             let cards = cards
                 .into_iter()
                 .map(|(monitor, state)| {
-                    let (class, text) = status(monitor, *state);
-                    let tags = monitor
-                        .tags
-                        .iter()
-                        .map(String::as_str)
-                        .collect::<Vec<_>>()
-                        .join(", ");
+                    let (class, status_text) = status(monitor, *state);
+                    let status_text = escape_html(status_text.as_ref());
+                    let name = escape_html(&monitor.name);
+                    let monitor_type = escape_html(monitor_type_name(monitor.monitor_type).as_ref());
+                    let tags = escape_html(
+                        &monitor
+                            .tags
+                            .iter()
+                            .map(String::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                    );
+                    let latency = tr_html("dashboard.actions.latency");
+                    let monitor_id = monitor.id;
                     let actions = if can_write {
+                        let edit = tr_html("dashboard.actions.edit");
+                        let pause = tr_html("dashboard.actions.pause");
+                        let resume = tr_html("dashboard.actions.resume");
+                        let run_now = tr_html("dashboard.actions.run_now");
+                        let delete = tr_html("dashboard.actions.delete");
                         format!(
-                            "<div class=\"monitor-actions\"><a id=\"edit-{0}\" href=\"/monitors/{0}/edit\">Edit</a><form method=\"post\" action=\"/monitors/{0}/pause\"><button id=\"pause-{0}\" type=\"submit\">Pause</button></form><form method=\"post\" action=\"/monitors/{0}/resume\"><button id=\"resume-{0}\" type=\"submit\">Resume</button></form><form method=\"post\" action=\"/monitors/{0}/check\"><button id=\"check-{0}\" type=\"submit\">Run now</button></form><a id=\"delete-{0}\" href=\"/monitors/{0}/delete\">Delete</a></div>",
+                            "<div class=\"monitor-actions\"><a id=\"edit-{0}\" href=\"/monitors/{0}/edit\">{edit}</a><form method=\"post\" action=\"/monitors/{0}/pause\"><button id=\"pause-{0}\" type=\"submit\">{pause}</button></form><form method=\"post\" action=\"/monitors/{0}/resume\"><button id=\"resume-{0}\" type=\"submit\">{resume}</button></form><form method=\"post\" action=\"/monitors/{0}/check\"><button id=\"check-{0}\" type=\"submit\">{run_now}</button></form><a id=\"delete-{0}\" href=\"/monitors/{0}/delete\">{delete}</a></div>",
                             monitor.id
                         )
                     } else {
@@ -266,19 +323,13 @@ fn render_groups(cards: &[(Monitor, MonitorState)], can_write: bool) -> String {
                     };
                     format!(
                         r#"<article class="monitor-card {class}">
-  <div class="monitor-name">{}</div>
-  <div class="monitor-type">{:?}</div>
-  <div class="monitor-tags">{}</div>
-  <span class="status-badge {class}">{text}</span>
-  <a id="latency-{}" href="/monitors/{}/latency">Latency chart</a>
-  {}
-</article>"#,
-                        escape_html(&monitor.name),
-                        monitor.monitor_type,
-                        escape_html(&tags),
-                        monitor.id,
-                        monitor.id,
-                        actions,
+  <div class="monitor-name">{name}</div>
+  <div class="monitor-type">{monitor_type}</div>
+  <div class="monitor-tags">{tags}</div>
+  <span class="status-badge {class}">{status_text}</span>
+  <a id="latency-{monitor_id}" href="/monitors/{monitor_id}/latency">{latency}</a>
+  {actions}
+</article>"#
                     )
                 })
                 .collect::<Vec<_>>()
@@ -295,14 +346,18 @@ fn render_groups(cards: &[(Monitor, MonitorState)], can_write: bool) -> String {
 fn render_refresh_controls(query: &DashboardQuery) -> String {
     let page_url = escape_html(&with_query("/", query));
     let fragment_url = escape_html(&with_query("/monitors/status", query));
+    let description = tr_html("dashboard.refresh.description");
+    let link = tr_html("dashboard.refresh.link");
+    let success = tr_html("dashboard.refresh.success");
+    let error = tr_html("dashboard.refresh.error");
+    let noscript = tr_html("dashboard.refresh.noscript");
     format!(
         r##"<div class="refresh-controls">
-<p id="refresh-description">Statuses refresh every 5 seconds. Automatic updates are silent for screen readers; use Refresh statuses for an announced on-demand update.</p>
-<a id="refresh-statuses" class="button" href="{}" hx-get="{}" hx-target="#monitor-status" hx-swap="outerHTML">Refresh statuses</a>
-<span id="refresh-feedback" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></span>
+<p id="refresh-description">{description}</p>
+<a id="refresh-statuses" class="button" href="{page_url}" hx-get="{fragment_url}" hx-target="#monitor-status" hx-swap="outerHTML">{link}</a>
+<span id="refresh-feedback" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true" data-success="{success}" data-error="{error}"></span>
 </div>
-<noscript><p>Automatic refresh requires JavaScript. Refresh statuses reloads the filtered dashboard without it.</p></noscript>"##,
-        page_url, fragment_url
+<noscript><p>{noscript}</p></noscript>"##
     )
 }
 
@@ -312,10 +367,10 @@ fn render_status_fragment(
     query: &DashboardQuery,
 ) -> String {
     let fragment_url = escape_html(&with_query("/monitors/status", query));
+    let region_label = tr_html("dashboard.refresh.region_label");
+    let groups = render_groups(cards, can_write);
     format!(
-        r##"<div id="monitor-status" role="region" aria-label="Monitor statuses" aria-live="off" aria-describedby="refresh-description" hx-get="{}" hx-trigger="every 5s" hx-target="#monitor-status" hx-swap="outerHTML" hx-sync="this:replace">{}</div>"##,
-        fragment_url,
-        render_groups(cards, can_write)
+        r##"<div id="monitor-status" role="region" aria-label="{region_label}" aria-live="off" aria-describedby="refresh-description" hx-get="{fragment_url}" hx-trigger="every 5s" hx-target="#monitor-status" hx-swap="outerHTML" hx-sync="this:replace">{groups}</div>"##
     )
 }
 
@@ -359,25 +414,43 @@ fn render_page(
             } else {
                 ""
             };
+            let label = escape_html(status_filter_name(status).as_ref());
             format!(
                 "<option value=\"{}\"{}>{}</option>",
                 status.as_str(),
                 selected,
-                status.as_str()
+                label
             )
         })
         .collect::<Vec<_>>()
         .join("");
     let q = escape_html(query.q.as_deref().unwrap_or(""));
     let create_link = if ctx.can_write() {
-        "<p><a href=\"/monitors/new\">Create monitor</a></p>"
+        let label = tr_html("dashboard.create_monitor");
+        format!("<p><a href=\"/monitors/new\">{label}</a></p>")
     } else {
-        ""
+        String::new()
     };
+    let auth_bar = auth_bar(ctx);
+    let page_title = tr_html("dashboard.page_title");
+    let heading = tr_html("dashboard.heading");
+    let subtitle = tr_html("dashboard.subtitle");
+    let manage_status_pages = tr_html("dashboard.manage_status_pages");
+    let search_label = tr_html("dashboard.filters.search");
+    let group_label = tr_html("dashboard.filters.group");
+    let all_groups = tr_html("dashboard.filters.all_groups");
+    let ungrouped = tr_html("dashboard.filters.ungrouped");
+    let status_label = tr_html("dashboard.filters.status");
+    let all_statuses = tr_html("dashboard.filters.all_statuses");
+    let apply_filters = tr_html("dashboard.filters.apply");
+    let footer_license = tr_html("dashboard.footer_license");
+    let refresh_controls = render_refresh_controls(query);
+    let status_fragment = render_status_fragment(cards, ctx.can_write(), query);
+    let dashboard_script = DASHBOARD_SCRIPT;
     format!(
         r#"<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Illuin — Uptime Monitor</title><script src="/assets/htmx.min.js" defer></script>
+<title>{page_title}</title><script src="/assets/htmx.min.js" defer></script>
 <style>
 :root {{ color-scheme:light dark; }} * {{ box-sizing:border-box; }} body {{ font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; padding:2rem; max-width:1200px; margin:auto; }}
 a {{ color:#2563eb; }} :focus-visible {{ outline:3px solid #2563eb; outline-offset:3px; }} .auth-bar {{ display:flex; justify-content:flex-end; gap:1rem; color:#888; }} .link-button {{ border:0; background:none; color:#2563eb; cursor:pointer; text-decoration:underline; }}
@@ -395,28 +468,19 @@ a {{ color:#2563eb; }} :focus-visible {{ outline:3px solid #2563eb; outline-offs
 .status-badge.up {{ background:#dcfce7; color:#166534; }} .status-badge.down {{ background:#fee2e2; color:#991b1b; }} .status-badge.degraded,.status-badge.maintenance {{ background:#fef3c7; color:#92400e; }}
 .empty-results {{ padding:24px; border:1px dashed #888; }}
 @media(max-width:800px) {{ .filters {{ grid-template-columns:1fr; }} .refresh-controls {{ align-items:flex-start; flex-direction:column; }} }} @media(prefers-color-scheme:dark) {{ .monitor-card,.filters {{ border-color:#333; }} }}
-</style></head><body><h1>Illuin</h1><p>Self-hosted uptime monitor</p>{}{}
-<p><a href="/dashboard/status-pages">Manage status pages</a></p>
+</style></head><body><h1>{heading}</h1><p>{subtitle}</p>{auth_bar}{create_link}
+<p><a href="/dashboard/status-pages">{manage_status_pages}</a></p>
 <form class="filters" method="get" action="/">
-<label>Search name, group, or tags<input type="search" name="q" value="{}"></label>
-<label>Group<select name="group"><option value="">All groups</option><option value="__ungrouped__"{}>Ungrouped</option>{}</select></label>
-<label>Status<select name="status"><option value="">All statuses</option>{}</select></label>
-<button type="submit">Apply filters</button>
+<label>{search_label}<input type="search" name="q" value="{q}"></label>
+<label>{group_label}<select name="group"><option value="">{all_groups}</option><option value="__ungrouped__"{ungrouped_selected}>{ungrouped}</option>{group_options}</select></label>
+<label>{status_label}<select name="status"><option value="">{all_statuses}</option>{status_options}</select></label>
+<button type="submit">{apply_filters}</button>
 </form>
-{}
-{}
-<footer><small>HTMX 2.0.4 · <a href="/assets/htmx.LICENSE.txt">Zero-Clause BSD license</a></small></footer>
-<script>{}</script>
-</body></html>"#,
-        auth_bar(ctx),
-        create_link,
-        q,
-        ungrouped_selected,
-        group_options,
-        status_options,
-        render_refresh_controls(query),
-        render_status_fragment(cards, ctx.can_write(), query),
-        DASHBOARD_SCRIPT,
+{refresh_controls}
+{status_fragment}
+<footer><small>HTMX 2.0.4 · <a href="/assets/htmx.LICENSE.txt">{footer_license}</a></small></footer>
+<script>{dashboard_script}</script>
+</body></html>"#
     )
 }
 
@@ -527,6 +591,14 @@ mod tests {
         assert_eq!(attribute(&html, "refresh-feedback", "role"), "status");
         assert_eq!(attribute(&html, "refresh-feedback", "aria-live"), "polite");
         assert_eq!(attribute(&html, "refresh-feedback", "aria-atomic"), "true");
+        assert_eq!(
+            attribute(&html, "refresh-feedback", "data-success"),
+            "Monitor statuses updated."
+        );
+        assert_eq!(
+            attribute(&html, "refresh-feedback", "data-error"),
+            "Monitor statuses could not be updated. Try again."
+        );
 
         let fragment_url = attribute(&html, "monitor-status", "hx-get").replace("&amp;", "&");
         let fragment_url = url::Url::parse(&format!("http://127.0.0.1{fragment_url}")).unwrap();

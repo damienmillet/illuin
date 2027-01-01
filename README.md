@@ -244,6 +244,12 @@ Automatic updates use `aria-live="off"` to avoid repeated screen-reader announce
 
 HTMX 2.0.4 and its Zero-Clause BSD license are embedded in the application binary and served from `/assets/htmx.min.js` and `/assets/htmx.LICENSE.txt`. The dashboard has no CDN or other external runtime-asset dependency, including when the binary is moved to a clean directory. See [third-party runtime asset notices](web/assets/THIRD_PARTY_NOTICES.md) for sources and SHA-256 hashes.
 
+## Embedded English i18n
+
+Primary dashboard and authentication strings come from `web/locales/en.yml` through `rust-i18n`. The YAML catalog is embedded at compile time with English as the default and fallback locale, so the binary renders it after being moved to a clean directory without locale files. Launch is English-only and has no language selector.
+
+Monitor-management forms, user administration, status-page management, latency charts, REST responses, and the documentation site still use hard-coded English; those strings must be migrated before French is added. Contributors can find the catalog workflow in [CONTRIBUTING.md](CONTRIBUTING.md#dashboard-translations).
+
 ## Dashboard Authentication
 
 The dashboard uses user accounts with cookie-based sessions. Roles are enforced server-side on both dashboard and REST routes; hiding a button is never the security control.
