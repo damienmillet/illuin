@@ -6,7 +6,8 @@
 use async_trait::async_trait;
 use illuin_core::{
     CheckResult, HourlyAggregate, Incident, LatencySummary, MaintenanceState, MaintenanceWindow,
-    Monitor, MonitorState, RetentionReport, StatusPage, StatusPageMonitor, UptimeSummary, User,
+    Monitor, MonitorState, RetentionReport, StatusPage, StatusPageMonitor, StatusTimeline,
+    UptimeSummary, User,
 };
 use uuid::Uuid;
 
@@ -188,6 +189,13 @@ pub trait Storage: Send + Sync {
     ) -> anyhow::Result<LatencySummary>;
 
     // --- Status pages ---
+
+    /// Build the 90-bucket, 24-hour public timeline ending at the given UTC instant.
+    async fn get_status_timeline(
+        &self,
+        monitor_id: Uuid,
+        end: jiff::Timestamp,
+    ) -> anyhow::Result<StatusTimeline>;
 
     /// Create a status page and its ordered monitor associations atomically.
     async fn create_status_page(

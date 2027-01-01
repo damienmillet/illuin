@@ -24,7 +24,7 @@ Self-hosted uptime monitor and status pages in Rust. A single static binary, zer
 - **REST API** — everything controllable via API
 - **MCP server** — scoped monitoring tools for AI agents over Streamable HTTP
 - **Dashboard** — server-rendered UI with HTMX, dark mode, user authentication
-- **Public status pages** — curated monitor groups with current states and 24-hour uptime
+- **Public status pages** — curated monitor groups with current states, 24-hour uptime, and 90-bar timelines
 - **Notifications** — webhook, Discord, Slack, ntfy, SMTP email, Telegram
 - **Anti-false-positives** — retry thresholds, deduplicated alerts
 - **Scheduled maintenance** — one-time, daily, and weekly windows with IANA timezones
@@ -225,9 +225,15 @@ Operators manage pages at `/dashboard/status-pages`. These routes use the same s
 
 A published page is anonymously readable at `/status/{slug}` without an admin, MCP, or session token. Slugs are unique and contain 1–64 lowercase letters, digits, or interior hyphens. Draft (unpublished) pages and unknown slugs both return `404`. Publishing, editing, and replacing monitor associations take effect immediately; deleting a page removes its associations without deleting its monitors.
 
-Each page contains an ordered selection of monitors. Monitors from one group can be curated into a page, the same monitors can appear on multiple pages, and a page can combine several groups. Public HTML shows only the page name, slug, optional description, monitor names, current states, and uptime percentages over the last 24 hours. Monitor URLs, headers, credentials, tokens, tags, groups, check errors, and other configuration are never included. All user-controlled HTML is escaped.
+Each page contains an ordered selection of monitors. Monitors from one group can be curated into a page, the same monitors can appear on multiple pages, and a page can combine several groups. Public HTML shows only the page name, slug, optional description, monitor names, current states, uptime percentages, and public timeline boundaries/states over the last 24 hours. Monitor URLs, headers, credentials, tokens, tags, groups, check errors, incident messages, and other configuration are never included, including in CSS or data attributes. All user-controlled HTML is escaped.
 
-Page creation and updates replace their details and associations in one SQLite transaction. In the dashboard, association order follows the monitor list; REST clients can provide an explicit order with the `monitor_ids` array. Drag-and-drop ordering, timelines, themes, SVG badges, JSON metrics, subscribers, RSS, and per-page ownership are not included in this version.
+Every monitor timeline contains exactly 90 chronological buckets, oldest first. Each bucket covers 16 minutes (960 seconds), using half-open UTC intervals `[start, end)`. The final bucket ends at the page generation instant and the first starts exactly 24 hours earlier. Boundaries use elapsed UTC seconds, so leap days and local DST transitions do not change the bucket count or duration. A deferred text alternative lists every bucket's explicit UTC start, end, and state.
+
+A bucket is `down` when any failed raw check, any overlapping incident, or any overlapping hourly aggregate with failed checks/downtime provides down evidence. It is `up` when surviving checks or aggregates provide up evidence and no down evidence exists. It is `no-data` when no surviving check, aggregate, or incident evidence overlaps it; this is distinct from healthy. Hourly aggregates are applied to every 16-minute bucket they overlap, including buckets straddling two hours, because their finer distribution is not retained. Raw checks purged by retention become `no-data` unless an aggregate or incident still provides evidence.
+
+The public percentage is calculated from the same timeline: `100 × up / (up + down)`, excluding `no-data` and rounding to two decimals. If no bucket is classified, the page displays `No data` instead of a percentage. Consequently, bucket counts and the displayed summary agree by construction; this bucket-weighted public policy can differ from check-weighted uptime summaries elsewhere.
+
+Page creation and updates replace their details and associations in one SQLite transaction. In the dashboard, association order follows the monitor list; REST clients can provide an explicit order with the `monitor_ids` array. Drag-and-drop ordering, themes, SVG badges, JSON metrics, subscribers, RSS, hourly heatmaps, live timeline updates, and per-page ownership are not included in this version.
 
 ## Maintenance Windows
 

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     fmt,
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    time::Duration,
 };
 use uuid::Uuid;
 
@@ -605,6 +606,86 @@ pub struct UptimeSummary {
     pub total_downtime_seconds: u64,
 }
 
+pub const STATUS_TIMELINE_BUCKET_COUNT: usize = 90;
+pub const STATUS_TIMELINE_BUCKET_SECONDS: u64 = 16 * 60;
+pub const STATUS_TIMELINE_PERIOD_SECONDS: u64 = 24 * 60 * 60;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusTimelineBucketState {
+    Up,
+    Down,
+    NoData,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StatusTimelineBucket {
+    pub start: jiff::Timestamp,
+    pub end: jiff::Timestamp,
+    pub state: StatusTimelineBucketState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct StatusTimeline {
+    pub buckets: Vec<StatusTimelineBucket>,
+    pub up_buckets: usize,
+    pub down_buckets: usize,
+    pub no_data_buckets: usize,
+    pub uptime_percent: Option<f64>,
+}
+
+impl StatusTimeline {
+    pub fn from_bucket_states(
+        end: jiff::Timestamp,
+        states: Vec<StatusTimelineBucketState>,
+    ) -> Option<Self> {
+        if states.len() != STATUS_TIMELINE_BUCKET_COUNT {
+            return None;
+        }
+        let start = end
+            .checked_sub(Duration::from_secs(STATUS_TIMELINE_PERIOD_SECONDS))
+            .ok()?;
+        let mut buckets = Vec::with_capacity(STATUS_TIMELINE_BUCKET_COUNT);
+        let mut up_buckets = 0;
+        let mut down_buckets = 0;
+        let mut no_data_buckets = 0;
+        for (index, state) in states.into_iter().enumerate() {
+            let bucket_start = start
+                .checked_add(Duration::from_secs(
+                    index as u64 * STATUS_TIMELINE_BUCKET_SECONDS,
+                ))
+                .ok()?;
+            let bucket_end = start
+                .checked_add(Duration::from_secs(
+                    (index as u64 + 1) * STATUS_TIMELINE_BUCKET_SECONDS,
+                ))
+                .ok()?;
+            match state {
+                StatusTimelineBucketState::Up => up_buckets += 1,
+                StatusTimelineBucketState::Down => down_buckets += 1,
+                StatusTimelineBucketState::NoData => no_data_buckets += 1,
+            }
+            buckets.push(StatusTimelineBucket {
+                start: bucket_start,
+                end: bucket_end,
+                state,
+            });
+        }
+        let classified_buckets = up_buckets + down_buckets;
+        let uptime_percent = (classified_buckets > 0).then(|| {
+            let percentage = up_buckets as f64 / classified_buckets as f64 * 100.0;
+            (percentage * 100.0).round() / 100.0
+        });
+        Some(Self {
+            buckets,
+            up_buckets,
+            down_buckets,
+            no_data_buckets,
+            uptime_percent,
+        })
+    }
+}
+
 /// A curated public status page.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct StatusPage {
@@ -737,6 +818,53 @@ mod tests {
             let page = StatusPage::new("Production".to_string(), slug.to_string(), None, true);
             assert!(page.validate().is_err(), "slug should be invalid: {slug}");
         }
+    }
+
+    #[test]
+    fn status_timeline_has_90_contiguous_utc_buckets() {
+        for (end, expected_start) in [
+            ("2028-03-01T00:00:00Z", "2028-02-29T00:00:00Z"),
+            ("2027-03-28T12:00:00Z", "2027-03-27T12:00:00Z"),
+            ("2027-10-31T12:00:00Z", "2027-10-30T12:00:00Z"),
+        ] {
+            let end = end.parse::<jiff::Timestamp>().unwrap();
+            let expected_start = expected_start.parse::<jiff::Timestamp>().unwrap();
+            let timeline = StatusTimeline::from_bucket_states(
+                end,
+                vec![StatusTimelineBucketState::NoData; STATUS_TIMELINE_BUCKET_COUNT],
+            )
+            .unwrap();
+            assert_eq!(timeline.buckets.len(), 90);
+            assert_eq!(timeline.buckets[0].start, expected_start);
+            assert_eq!(timeline.buckets[89].end, end);
+            assert_eq!(timeline.no_data_buckets, 90);
+            assert_eq!(timeline.uptime_percent, None);
+            for bucket in &timeline.buckets {
+                assert_eq!(
+                    bucket.end.as_nanosecond() - bucket.start.as_nanosecond(),
+                    i128::from(STATUS_TIMELINE_BUCKET_SECONDS) * 1_000_000_000
+                );
+            }
+            for pair in timeline.buckets.windows(2) {
+                assert_eq!(pair[0].end, pair[1].start);
+            }
+        }
+    }
+
+    #[test]
+    fn status_timeline_summary_uses_classified_buckets_and_rounding() {
+        let end = "2027-01-02T00:00:00Z".parse().unwrap();
+        let mut states = vec![StatusTimelineBucketState::Down; 90];
+        states[..30].fill(StatusTimelineBucketState::Up);
+        let timeline = StatusTimeline::from_bucket_states(end, states).unwrap();
+        assert_eq!(timeline.up_buckets, 30);
+        assert_eq!(timeline.down_buckets, 60);
+        assert_eq!(timeline.no_data_buckets, 0);
+        assert_eq!(timeline.uptime_percent, Some(33.33));
+        assert!(
+            StatusTimeline::from_bucket_states(end, vec![StatusTimelineBucketState::Up; 89],)
+                .is_none()
+        );
     }
 
     #[test]

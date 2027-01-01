@@ -6,6 +6,7 @@
 mod aggregates;
 mod maintenance;
 mod status_pages;
+mod status_timeline;
 
 use crate::migrations::MIGRATIONS;
 use crate::trait_def::{
@@ -15,7 +16,7 @@ use async_trait::async_trait;
 use illuin_core::{
     CheckDetails, CheckResult, HourlyAggregate, Incident, IncidentCause, LatencySummary,
     MaintenanceState, MaintenanceWindow, Monitor, MonitorConfig, MonitorState, MonitorType,
-    RetentionReport, StatusPage, StatusPageMonitor, UptimeSummary, User, UserRole,
+    RetentionReport, StatusPage, StatusPageMonitor, StatusTimeline, UptimeSummary, User, UserRole,
 };
 use rusqlite::OptionalExtension;
 use std::path::Path;
@@ -602,6 +603,14 @@ impl Storage for SqliteStorage {
         self.get_latency_summary_at(monitor_id, period_hours, jiff::Timestamp::now())
             .await
     }
+    async fn get_status_timeline(
+        &self,
+        monitor_id: Uuid,
+        end: jiff::Timestamp,
+    ) -> anyhow::Result<StatusTimeline> {
+        Self::get_status_timeline(self, monitor_id, end).await
+    }
+
     async fn create_status_page(
         &self,
         page: &StatusPage,

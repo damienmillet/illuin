@@ -14,10 +14,10 @@ struct AggregateBuilder {
     latency_sum_ms: u128,
 }
 
-struct IncidentRow {
-    monitor_id: String,
-    started_at: Timestamp,
-    resolved_at: Option<Timestamp>,
+pub(super) struct IncidentRow {
+    pub(super) monitor_id: String,
+    pub(super) started_at: Timestamp,
+    pub(super) resolved_at: Option<Timestamp>,
 }
 
 impl SqliteStorage {
@@ -321,7 +321,7 @@ fn row_to_hourly_aggregate(row: &rusqlite::Row) -> rusqlite::Result<HourlyAggreg
     })
 }
 
-fn fetch_hourly_aggregates(
+pub(super) fn fetch_hourly_aggregates(
     conn: &Connection,
     monitor_id: Uuid,
 ) -> rusqlite::Result<Vec<HourlyAggregate>> {
@@ -354,7 +354,7 @@ fn fetch_all_incidents(conn: &Connection) -> rusqlite::Result<Vec<IncidentRow>> 
     rows.collect()
 }
 
-fn fetch_monitor_incidents(
+pub(super) fn fetch_monitor_incidents(
     conn: &Connection,
     monitor_id: Uuid,
 ) -> rusqlite::Result<Vec<IncidentRow>> {
