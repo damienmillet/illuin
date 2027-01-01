@@ -260,6 +260,21 @@ pub struct Monitor {
     pub tags: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FieldError {
+    pub field: &'static str,
+    pub message: String,
+}
+
+impl FieldError {
+    pub(crate) fn new(field: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            field,
+            message: message.into(),
+        }
+    }
+}
+
 impl Monitor {
     /// Creates a new monitor with default values.
     pub fn new(name: String, monitor_type: MonitorType, config: MonitorConfig) -> Self {
@@ -279,50 +294,78 @@ impl Monitor {
 
     /// Validates the monitor configuration.
     pub fn validate(&self) -> Result<(), Vec<String>> {
+        let errors = self
+            .validate_fields()
+            .into_iter()
+            .map(|error| error.message)
+            .collect::<Vec<_>>();
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+    }
+
+    pub(crate) fn validate_fields(&self) -> Vec<FieldError> {
         let mut errors = Vec::new();
 
         if self.name.trim().is_empty() {
-            errors.push("Monitor name cannot be empty".to_string());
+            errors.push(FieldError::new("name", "Monitor name cannot be empty"));
         }
 
         if self.interval_seconds == 0 {
-            errors.push("Interval must be at least 1 second".to_string());
+            errors.push(FieldError::new(
+                "interval_seconds",
+                "Interval must be at least 1 second",
+            ));
         }
 
         if self.interval_seconds > 86400 {
-            errors.push("Interval cannot exceed 24 hours (86400 seconds)".to_string());
+            errors.push(FieldError::new(
+                "interval_seconds",
+                "Interval cannot exceed 24 hours (86400 seconds)",
+            ));
         }
 
         if !matches!(&self.config, MonitorConfig::Push { .. }) {
             if self.timeout_seconds == 0 {
-                errors.push("Timeout must be at least 1 second".to_string());
+                errors.push(FieldError::new(
+                    "timeout_seconds",
+                    "Timeout must be at least 1 second",
+                ));
             }
 
             if self.timeout_seconds > self.interval_seconds {
-                errors.push("Timeout cannot exceed interval".to_string());
+                errors.push(FieldError::new(
+                    "timeout_seconds",
+                    "Timeout cannot exceed interval",
+                ));
             }
         }
 
         if self.retries == 0 {
-            errors.push("Retries must be at least 1".to_string());
+            errors.push(FieldError::new("retries", "Retries must be at least 1"));
         }
 
         // Validate monitor-type-specific config
         match &self.config {
             MonitorConfig::Http { url, .. } => {
                 if url.trim().is_empty() {
-                    errors.push("HTTP URL cannot be empty".to_string());
+                    errors.push(FieldError::new("url", "HTTP URL cannot be empty"));
                 }
                 if !url.starts_with("http://") && !url.starts_with("https://") {
-                    errors.push("HTTP URL must start with http:// or https://".to_string());
+                    errors.push(FieldError::new(
+                        "url",
+                        "HTTP URL must start with http:// or https://",
+                    ));
                 }
             }
             MonitorConfig::Tcp { host, port, .. } => {
                 if host.trim().is_empty() {
-                    errors.push("TCP host cannot be empty".to_string());
+                    errors.push(FieldError::new("host", "TCP host cannot be empty"));
                 }
                 if *port == 0 {
-                    errors.push("TCP port cannot be 0".to_string());
+                    errors.push(FieldError::new("port", "TCP port cannot be 0"));
                 }
             }
             MonitorConfig::Icmp {
@@ -332,24 +375,33 @@ impl Monitor {
                 ..
             } => {
                 if host.trim().is_empty() {
-                    errors.push("ICMP host cannot be empty".to_string());
+                    errors.push(FieldError::new("host", "ICMP host cannot be empty"));
                 }
                 if *packet_count == 0 {
-                    errors.push("ICMP packet count must be at least 1".to_string());
+                    errors.push(FieldError::new(
+                        "packet_count",
+                        "ICMP packet count must be at least 1",
+                    ));
                 }
                 if *loss_tolerance_percent > 100 {
-                    errors.push("ICMP loss tolerance cannot exceed 100%".to_string());
+                    errors.push(FieldError::new(
+                        "loss_tolerance_percent",
+                        "ICMP loss tolerance cannot exceed 100%",
+                    ));
                 }
             }
             MonitorConfig::Tls { host, port, .. } => {
                 if host.trim().is_empty() {
-                    errors.push("TLS host cannot be empty".to_string());
+                    errors.push(FieldError::new("host", "TLS host cannot be empty"));
                 }
                 if host.contains("://") {
-                    errors.push("TLS host must not include a URL scheme".to_string());
+                    errors.push(FieldError::new(
+                        "host",
+                        "TLS host must not include a URL scheme",
+                    ));
                 }
                 if *port == 0 {
-                    errors.push("TLS port cannot be 0".to_string());
+                    errors.push(FieldError::new("port", "TLS port cannot be 0"));
                 }
             }
             MonitorConfig::Dns {
@@ -359,38 +411,40 @@ impl Monitor {
                 resolver,
             } => {
                 if host.trim().is_empty() {
-                    errors.push("DNS host cannot be empty".to_string());
+                    errors.push(FieldError::new("host", "DNS host cannot be empty"));
                 }
                 if let Some(resolver) = resolver {
                     if resolver.parse::<SocketAddr>().is_err() {
-                        errors.push(
-                            "DNS resolver must be a valid IP:port socket address".to_string(),
-                        );
+                        errors.push(FieldError::new(
+                            "resolver",
+                            "DNS resolver must be a valid IP:port socket address",
+                        ));
                     }
                 }
                 if let Some(expected) = expected_value {
                     match record_type {
                         DnsRecordType::A => {
                             if expected.parse::<Ipv4Addr>().is_err() {
-                                errors.push(
-                                    "Expected A record value must be a valid IPv4 address"
-                                        .to_string(),
-                                );
+                                errors.push(FieldError::new(
+                                    "expected_value",
+                                    "Expected A record value must be a valid IPv4 address",
+                                ));
                             }
                         }
                         DnsRecordType::Aaaa => {
                             if expected.parse::<Ipv6Addr>().is_err() {
-                                errors.push(
-                                    "Expected AAAA record value must be a valid IPv6 address"
-                                        .to_string(),
-                                );
+                                errors.push(FieldError::new(
+                                    "expected_value",
+                                    "Expected AAAA record value must be a valid IPv6 address",
+                                ));
                             }
                         }
                         DnsRecordType::Cname => {
                             if expected.trim().is_empty() {
-                                errors.push(
-                                    "Expected CNAME record value cannot be empty".to_string(),
-                                );
+                                errors.push(FieldError::new(
+                                    "expected_value",
+                                    "Expected CNAME record value cannot be empty",
+                                ));
                             }
                         }
                         DnsRecordType::Txt => {}
@@ -399,18 +453,15 @@ impl Monitor {
             }
             MonitorConfig::Push { grace_seconds } => {
                 if *grace_seconds > 86400 {
-                    errors.push(
-                        "Push grace period cannot exceed 24 hours (86400 seconds)".to_string(),
-                    );
+                    errors.push(FieldError::new(
+                        "grace_seconds",
+                        "Push grace period cannot exceed 24 hours (86400 seconds)",
+                    ));
                 }
             }
         }
 
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(errors)
-        }
+        errors
     }
 }
 
