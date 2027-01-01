@@ -13,12 +13,12 @@ use axum::{
     routing::{get, post},
     Extension, Router,
 };
-use illuin_core::{Monitor, MonitorState, StatusPage, StatusPageMonitor};
+use illuin_core::{
+    Monitor, MonitorState, StatusPage, StatusPageMonitor, StatusTimeline, StatusTimelineBucketState,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use uuid::Uuid;
-
-const PUBLIC_UPTIME_PERIOD_HOURS: u32 = 24;
 
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct StatusPageInput {
@@ -50,7 +50,8 @@ struct PublicStatusPage {
 struct PublicStatusMonitor {
     name: String,
     state: MonitorState,
-    uptime_percent: f64,
+    uptime_percent: Option<f64>,
+    timeline: StatusTimeline,
 }
 
 pub fn public_routes(state: AppState) -> Router {
@@ -274,6 +275,7 @@ async fn build_public_page(
         .await
         .map_err(|error| log_storage_error(error, "list_status_page_monitors"))?;
     let mut monitors = Vec::with_capacity(associations.len());
+    let timeline_end = jiff::Timestamp::now();
     for association in associations {
         let Some(monitor) = state
             .storage
@@ -289,15 +291,16 @@ async fn build_public_page(
             .await
             .map_err(|error| log_storage_error(error, "get_monitor_state"))?
             .unwrap_or_default();
-        let uptime = state
+        let timeline = state
             .storage
-            .get_uptime_summary(monitor.id, PUBLIC_UPTIME_PERIOD_HOURS)
+            .get_status_timeline(monitor.id, timeline_end)
             .await
-            .map_err(|error| log_storage_error(error, "get_uptime_summary"))?;
+            .map_err(|error| log_storage_error(error, "get_status_timeline"))?;
         monitors.push(PublicStatusMonitor {
             name: monitor.name,
             state: current_state,
-            uptime_percent: uptime.uptime_percent,
+            uptime_percent: timeline.uptime_percent,
+            timeline,
         });
     }
     Ok(Some(PublicStatusPage {
@@ -350,6 +353,105 @@ fn overall_status(monitors: &[PublicStatusMonitor]) -> (&'static str, &'static s
     }
 }
 
+fn timeline_state(state: StatusTimelineBucketState) -> (&'static str, &'static str) {
+    match state {
+        StatusTimelineBucketState::Up => ("up", "up"),
+        StatusTimelineBucketState::Down => ("down", "down"),
+        StatusTimelineBucketState::NoData => ("no-data", "no data"),
+    }
+}
+
+fn render_timeline(monitor_name: &str, timeline: &StatusTimeline) -> String {
+    let bars = timeline
+        .buckets
+        .iter()
+        .map(|bucket| {
+            let (class, text) = timeline_state(bucket.state);
+            let start = bucket.start.to_string();
+            let end = bucket.end.to_string();
+            format!(
+                "<span class=\"timeline-bucket {}\" data-start=\"{}\" data-end=\"{}\" data-state=\"{}\" title=\"{} to {}: {}\"></span>",
+                class,
+                escape_html(&start),
+                escape_html(&end),
+                class,
+                escape_html(&start),
+                escape_html(&end),
+                text,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("");
+    let text_buckets = timeline
+        .buckets
+        .iter()
+        .map(|bucket| {
+            let (_, text) = timeline_state(bucket.state);
+            let start = bucket.start.to_string();
+            let end = bucket.end.to_string();
+            format!(
+                "<li><time datetime=\"{}\">{}</time> to <time datetime=\"{}\">{}</time>: <strong>{}</strong></li>",
+                escape_html(&start),
+                escape_html(&start),
+                escape_html(&end),
+                escape_html(&end),
+                text,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("");
+    let summary = format!(
+        "{} up · {} down · {} no data",
+        timeline.up_buckets, timeline.down_buckets, timeline.no_data_buckets
+    );
+    let aria_label = format!("24-hour timeline for {monitor_name}: {summary}");
+    format!(
+        r#"<div class="monitor-timeline">
+  <div class="timeline-meta"><span>90 buckets · 16 minutes each · oldest first</span><span>{}</span></div>
+  <div class="timeline-scroll"><div class="timeline" role="img" aria-label="{}">{}</div></div>
+  <details class="timeline-details"><summary>Timeline text alternative</summary>
+    <p>Each row gives the explicit UTC start and end of one chronological bucket. Public uptime is up buckets divided by up + down buckets; no-data buckets are excluded and the result is rounded to two decimals. No classified buckets means no data.</p>
+    <ol class="timeline-text">{}</ol>
+  </details>
+</div>"#,
+        escape_html(&summary),
+        escape_html(&aria_label),
+        bars,
+        text_buckets,
+    )
+}
+
+fn render_public_monitor(monitor: &PublicStatusMonitor) -> String {
+    let state = monitor.state.to_string();
+    let (uptime, uptime_label) = monitor.uptime_percent.map_or_else(
+        || {
+            (
+                "No data".to_string(),
+                "no retained up/down buckets · last 24 hours",
+            )
+        },
+        |uptime| {
+            (
+                format!("{uptime:.2}%"),
+                "uptime · classified buckets · last 24 hours",
+            )
+        },
+    );
+    format!(
+        r#"<li class="monitor-row">
+  <div><h2>{}</h2><span class="state {}">{}</span></div>
+  <p class="uptime"><strong>{}</strong><span>{}</span></p>
+  {}
+</li>"#,
+        escape_html(&monitor.name),
+        state,
+        escape_html(&state),
+        escape_html(&uptime),
+        uptime_label,
+        render_timeline(&monitor.name, &monitor.timeline),
+    )
+}
+
 fn render_public_page(page: &PublicStatusPage) -> String {
     let (overall_text, overall_class) = overall_status(&page.monitors);
     let description = page
@@ -363,19 +465,7 @@ fn render_public_page(page: &PublicStatusPage) -> String {
     } else {
         page.monitors
             .iter()
-            .map(|monitor| {
-                let state = monitor.state.to_string();
-                format!(
-                    r#"<li class="monitor-row">
-  <div><h2>{}</h2><span class="state {}">{}</span></div>
-  <p class="uptime"><strong>{:.2}%</strong><span>uptime · last 24 hours</span></p>
-</li>"#,
-                    escape_html(&monitor.name),
-                    state,
-                    escape_html(&state),
-                    monitor.uptime_percent,
-                )
-            })
+            .map(render_public_monitor)
             .collect::<Vec<_>>()
             .join("")
     };
@@ -406,17 +496,29 @@ section {{ padding-top:36px; }}
 .section-heading h2 {{ margin:0; font-size:.8rem; letter-spacing:.14em; text-transform:uppercase; }}
 .section-heading span {{ color:#617072; font-size:.85rem; }}
 ul {{ margin:0; padding:0; list-style:none; border-top:1px solid var(--line); }}
-.monitor-row {{ display:flex; justify-content:space-between; align-items:center; gap:24px; padding:24px 4px; border-bottom:1px solid var(--line); }}
+.monitor-row {{ display:grid; grid-template-columns:1fr auto; align-items:center; gap:20px 24px; padding:24px 4px; border-bottom:1px solid var(--line); }}
 .monitor-row h2 {{ display:inline; margin:0 16px 0 0; font-size:1.05rem; overflow-wrap:anywhere; }}
 .state {{ display:inline-block; padding:3px 9px; border-radius:99px; background:#e2e7e2; font-size:.7rem; font-weight:800; letter-spacing:.08em; text-transform:uppercase; }}
 .state.up {{ background:#d8ecdf; color:#175c3b; }} .state.down {{ background:#f5dcd8; color:#8e2f2a; }}
 .state.degraded,.state.maintenance {{ background:#f4e8cd; color:#77500f; }}
 .uptime {{ margin:0; text-align:right; white-space:nowrap; }} .uptime strong {{ display:block; font-size:1.25rem; font-variant-numeric:tabular-nums; }}
 .uptime span {{ color:#617072; font-size:.75rem; }}
+.monitor-timeline {{ grid-column:1/-1; min-width:0; }}
+.timeline-meta {{ display:flex; justify-content:space-between; gap:16px; margin-bottom:8px; color:#617072; font-size:.72rem; }}
+.timeline-scroll {{ overflow-x:auto; padding-bottom:4px; }}
+.timeline {{ display:grid; grid-template-columns:repeat(90,minmax(0,1fr)); gap:2px; min-width:720px; height:32px; }}
+.timeline-bucket {{ display:block; min-width:0; border-radius:1px; background:#d8ecdf; }}
+.timeline-bucket.down {{ background:#c6534c; }}
+.timeline-bucket.no-data {{ background:repeating-linear-gradient(135deg,#e2e5e1 0 3px,#c8ceca 3px 5px); }}
+.timeline-details {{ margin-top:8px; color:#526264; font-size:.75rem; }}
+.timeline-details summary {{ width:fit-content; cursor:pointer; color:var(--accent); font-weight:700; }}
+.timeline-details p {{ max-width:85ch; }}
+.timeline-text {{ max-height:320px; overflow:auto; padding-left:24px; border:0; columns:2; column-gap:32px; font-variant-numeric:tabular-nums; }}
+.timeline-text li {{ break-inside:avoid; margin-bottom:4px; }}
 .empty {{ padding:32px 0; color:#617072; border-bottom:1px solid var(--line); }}
 footer {{ display:flex; justify-content:space-between; gap:16px; margin-top:48px; color:#617072; font-size:.75rem; }}
 code {{ overflow-wrap:anywhere; }}
-@media (max-width:700px) {{ main {{ padding:36px 0; }} header {{ grid-template-columns:1fr; gap:28px; }} .monitor-row {{ align-items:flex-start; flex-direction:column; }} .uptime {{ text-align:left; }} }}
+@media (max-width:700px) {{ main {{ padding:36px 0; }} header {{ grid-template-columns:1fr; gap:28px; }} .monitor-row {{ grid-template-columns:1fr; align-items:start; }} .uptime {{ text-align:left; }} .timeline-meta {{ flex-direction:column; gap:4px; }} .timeline-text {{ columns:1; }} }}
 </style>
 </head>
 <body><main>
@@ -851,10 +953,18 @@ mod tests {
         let public = build_public_page(&state, "public").await.unwrap().unwrap();
         let public_json = serde_json::to_value(&public).unwrap();
         let monitor_fields = public_json["monitors"][0].as_object().unwrap();
-        assert_eq!(monitor_fields.len(), 3);
+        assert_eq!(monitor_fields.len(), 4);
         assert!(monitor_fields.contains_key("name"));
         assert!(monitor_fields.contains_key("state"));
         assert!(monitor_fields.contains_key("uptime_percent"));
+        assert!(monitor_fields.contains_key("timeline"));
+        assert_eq!(
+            public_json["monitors"][0]["timeline"]["buckets"]
+                .as_array()
+                .unwrap()
+                .len(),
+            90
+        );
 
         let app = build_router(state);
         let response = app
@@ -908,6 +1018,53 @@ mod tests {
             assert!(html.contains("does not exist or is not published"));
             assert!(!html.contains("Draft"));
         }
+    }
+
+    #[test]
+    fn timeline_html_has_90_ordered_buckets_accessible_text_and_consistent_summary() {
+        let end = "2028-03-01T00:00:00Z".parse().unwrap();
+        let mut states = vec![StatusTimelineBucketState::NoData; 90];
+        states[0] = StatusTimelineBucketState::Up;
+        states[1] = StatusTimelineBucketState::Down;
+        let timeline = StatusTimeline::from_bucket_states(end, states).unwrap();
+        let page = PublicStatusPage {
+            name: "Status <script>alert(1)</script>".to_string(),
+            slug: "public".to_string(),
+            description: None,
+            monitors: vec![PublicStatusMonitor {
+                name: "API <img src=x onerror=alert(1)>".to_string(),
+                state: MonitorState::Up,
+                uptime_percent: timeline.uptime_percent,
+                timeline: timeline.clone(),
+            }],
+        };
+
+        let html = render_public_page(&page);
+        assert_eq!(html.matches("class=\"timeline-bucket").count(), 90);
+        assert_eq!(
+            html.matches("class=\"timeline-bucket no-data\"").count(),
+            88
+        );
+        assert_eq!(html.matches("<li><time datetime=").count(), 90);
+        let starts = html
+            .match_indices("data-start=\"")
+            .map(|(index, _)| {
+                let value = &html[index + "data-start=\"".len()..];
+                &value[..value.find('"').unwrap()]
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(starts.len(), 90);
+        for (bucket, start) in timeline.buckets.iter().zip(starts) {
+            assert_eq!(start, bucket.start.to_string());
+        }
+        assert!(html.contains("Timeline text alternative"));
+        assert!(html.contains("1 up · 1 down · 88 no data"));
+        assert!(html.contains("<strong>50.00%</strong>"));
+        assert!(html.contains("no-data buckets are excluded"));
+        assert!(html.contains("Status &lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(html.contains("API &lt;img src=x onerror=alert(1)&gt;"));
+        assert!(!html.contains("<script>alert"));
+        assert!(!html.contains("<img src=x"));
     }
 
     #[tokio::test]
