@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use illuin_core::{
     CheckResult, HourlyAggregate, Incident, LatencySummary, MaintenanceState, MaintenanceWindow,
     Monitor, MonitorFilter, MonitorState, RetentionReport, StatusPage, StatusPageMonitor,
-    StatusTimeline, UptimeSummary, User,
+    StatusTimeline, UptimeSummary, User, UserRole,
 };
 use uuid::Uuid;
 
@@ -295,6 +295,9 @@ pub trait Storage: Send + Sync {
 
     /// Count all users.
     async fn count_users(&self) -> anyhow::Result<u64>;
+
+    /// Change a user's role without removing the last owner.
+    async fn update_user_role(&self, id: Uuid, role: UserRole) -> anyhow::Result<bool>;
 
     /// Delete a user and all their sessions.
     async fn delete_user(&self, id: Uuid) -> anyhow::Result<()>;

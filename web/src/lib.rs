@@ -3,6 +3,7 @@
 pub mod api;
 pub mod api_tokens;
 pub mod auth;
+pub mod authorization;
 pub mod dashboard;
 pub mod health;
 pub mod latency;
@@ -11,6 +12,7 @@ pub mod notifications;
 pub mod public_metrics;
 pub mod runtime;
 pub mod status_pages;
+pub mod users;
 
 use auth::AuthConfig;
 use axum::{
@@ -40,6 +42,7 @@ pub fn build_router(state: AppState) -> Router {
     let dashboard = dashboard::routes(state.clone())
         .merge(latency::routes(state.clone()))
         .merge(status_pages::dashboard_routes(state.clone()))
+        .merge(users::dashboard_routes(state.clone()))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             auth::require_auth,

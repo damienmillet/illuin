@@ -678,16 +678,24 @@ impl Storage for SqliteStorage {
         let user = user.clone();
         self.conn
             .call(move |conn| {
-                conn.execute(
+                let transaction = conn.transaction()?;
+                let count: i64 = transaction.query_row("SELECT COUNT(*) FROM users", [], |row| row.get(0))?;
+                let role = if count == 0 {
+                    UserRole::Owner.to_string()
+                } else {
+                    user.role.to_string()
+                };
+                transaction.execute(
                     "INSERT INTO users (id, username, password_hash, role, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
                     rusqlite::params![
                         user.id.to_string(),
                         user.username,
                         user.password_hash,
-                        user.role.to_string(),
+                        role,
                         user.created_at.to_string(),
                     ],
                 )?;
+                transaction.commit()?;
                 Ok(())
             })
             .await?;
@@ -741,13 +749,68 @@ impl Storage for SqliteStorage {
         Ok(result)
     }
 
+    async fn update_user_role(&self, id: Uuid, role: UserRole) -> anyhow::Result<bool> {
+        let result = self
+            .conn
+            .call(move |conn| {
+                let transaction = conn.transaction()?;
+                let current = transaction
+                    .query_row(
+                        "SELECT role FROM users WHERE id = ?1",
+                        rusqlite::params![id.to_string()],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .optional()?;
+                let Some(current) = current else {
+                    return Ok(false);
+                };
+                if current == "owner" && role != UserRole::Owner {
+                    let owners: i64 = transaction.query_row(
+                        "SELECT COUNT(*) FROM users WHERE role = 'owner'",
+                        [],
+                        |row| row.get(0),
+                    )?;
+                    if owners <= 1 {
+                        return Err(last_owner_error());
+                    }
+                }
+                transaction.execute(
+                    "UPDATE users SET role = ?2 WHERE id = ?1",
+                    rusqlite::params![id.to_string(), role.to_string()],
+                )?;
+                transaction.commit()?;
+                Ok(true)
+            })
+            .await?;
+        Ok(result)
+    }
+
     async fn delete_user(&self, id: Uuid) -> anyhow::Result<()> {
         self.conn
             .call(move |conn| {
-                conn.execute(
+                let transaction = conn.transaction()?;
+                let role = transaction
+                    .query_row(
+                        "SELECT role FROM users WHERE id = ?1",
+                        rusqlite::params![id.to_string()],
+                        |row| row.get::<_, String>(0),
+                    )
+                    .optional()?;
+                if role.as_deref() == Some("owner") {
+                    let owners: i64 = transaction.query_row(
+                        "SELECT COUNT(*) FROM users WHERE role = 'owner'",
+                        [],
+                        |row| row.get(0),
+                    )?;
+                    if owners <= 1 {
+                        return Err(last_owner_error());
+                    }
+                }
+                transaction.execute(
                     "DELETE FROM users WHERE id = ?1",
                     rusqlite::params![id.to_string()],
                 )?;
+                transaction.commit()?;
                 Ok(())
             })
             .await?;
@@ -849,6 +912,13 @@ impl Storage for SqliteStorage {
     }
 }
 
+fn last_owner_error() -> tokio_rusqlite::Error {
+    tokio_rusqlite::Error::Other(Box::new(std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        "the last owner cannot be demoted or deleted",
+    )))
+}
+
 fn row_to_user(row: &rusqlite::Row) -> rusqlite::Result<User> {
     let id_str: String = row.get(0)?;
     let username: String = row.get(1)?;
@@ -857,9 +927,9 @@ fn row_to_user(row: &rusqlite::Row) -> rusqlite::Result<User> {
     let created_at_str: String = row.get(4)?;
 
     let role = match role_str.as_str() {
+        "owner" => UserRole::Owner,
         "admin" => UserRole::Admin,
-        "viewer" => UserRole::Viewer,
-        _ => UserRole::Admin,
+        _ => UserRole::Viewer,
     };
 
     Ok(User {
@@ -1511,7 +1581,7 @@ mod tests {
         assert_eq!(fetched.id, user.id);
         assert_eq!(fetched.username, "alice");
         assert_eq!(fetched.password_hash, "hashed-password");
-        assert_eq!(fetched.role, UserRole::Admin);
+        assert_eq!(fetched.role, UserRole::Owner);
 
         assert!(storage.get_user_by_username("bob").await.unwrap().is_none());
         assert_eq!(storage.count_users().await.unwrap(), 1);
@@ -1529,7 +1599,13 @@ mod tests {
     #[tokio::test]
     async fn delete_user_removes_user_and_sessions() {
         let storage = setup().await;
-        let user = test_user("alice");
+        let owner = test_user("alice");
+        storage.create_user(&owner).await.unwrap();
+        let user = User::new(
+            "bob".to_string(),
+            "hashed-password".to_string(),
+            UserRole::Viewer,
+        );
         storage.create_user(&user).await.unwrap();
         storage
             .create_session(
@@ -1542,12 +1618,132 @@ mod tests {
 
         storage.delete_user(user.id).await.unwrap();
 
-        assert_eq!(storage.count_users().await.unwrap(), 0);
+        assert_eq!(storage.count_users().await.unwrap(), 1);
         assert!(storage
             .get_session_user("token-hash")
             .await
             .unwrap()
             .is_none());
+        assert!(storage.delete_user(owner.id).await.is_err());
+        assert_eq!(storage.count_users().await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn first_owner_defaults_role_changes_and_restart_are_persistent() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("roles.db");
+        let storage = SqliteStorage::new(&path).await.unwrap();
+        storage.migrate().await.unwrap();
+        let first = User::new("first".to_string(), "hash".to_string(), UserRole::Admin);
+        storage.create_user(&first).await.unwrap();
+        let second = User::new("second".to_string(), "hash".to_string(), UserRole::Viewer);
+        storage.create_user(&second).await.unwrap();
+        assert_eq!(
+            storage
+                .get_user_by_username("first")
+                .await
+                .unwrap()
+                .unwrap()
+                .role,
+            UserRole::Owner
+        );
+        assert_eq!(
+            storage
+                .get_user_by_username("second")
+                .await
+                .unwrap()
+                .unwrap()
+                .role,
+            UserRole::Viewer
+        );
+        assert!(storage
+            .update_user_role(first.id, UserRole::Viewer)
+            .await
+            .is_err());
+        assert!(storage
+            .update_user_role(second.id, UserRole::Admin)
+            .await
+            .unwrap());
+        assert!(storage
+            .update_user_role(second.id, UserRole::Owner)
+            .await
+            .unwrap());
+        assert!(storage
+            .update_user_role(first.id, UserRole::Viewer)
+            .await
+            .unwrap());
+
+        let reopened = SqliteStorage::new(&path).await.unwrap();
+        reopened.migrate().await.unwrap();
+        assert_eq!(
+            reopened
+                .get_user_by_username("first")
+                .await
+                .unwrap()
+                .unwrap()
+                .role,
+            UserRole::Viewer
+        );
+        assert_eq!(
+            reopened
+                .get_user_by_username("second")
+                .await
+                .unwrap()
+                .unwrap()
+                .role,
+            UserRole::Owner
+        );
+    }
+
+    #[tokio::test]
+    async fn migration_promotes_legacy_first_user_and_denies_unknown_roles() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("legacy.db");
+        {
+            let connection = rusqlite::Connection::open(&path).unwrap();
+            for migration in &MIGRATIONS[..7] {
+                connection.execute_batch(migration).unwrap();
+            }
+            for (id, username, role, created_at) in [
+                (
+                    "00000000-0000-0000-0000-000000000001",
+                    "legacy-admin",
+                    "admin",
+                    "2024-01-01T00:00:00Z",
+                ),
+                (
+                    "00000000-0000-0000-0000-000000000002",
+                    "legacy-unknown",
+                    "unexpected",
+                    "2025-01-01T00:00:00Z",
+                ),
+            ] {
+                connection.execute(
+                    "INSERT INTO users (id, username, password_hash, role, created_at) VALUES (?1, ?2, 'hash', ?3, ?4)",
+                    rusqlite::params![id, username, role, created_at],
+                ).unwrap();
+            }
+        }
+        let storage = SqliteStorage::new(&path).await.unwrap();
+        storage.migrate().await.unwrap();
+        assert_eq!(
+            storage
+                .get_user_by_username("legacy-admin")
+                .await
+                .unwrap()
+                .unwrap()
+                .role,
+            UserRole::Owner
+        );
+        assert_eq!(
+            storage
+                .get_user_by_username("legacy-unknown")
+                .await
+                .unwrap()
+                .unwrap()
+                .role,
+            UserRole::Viewer
+        );
     }
 
     #[tokio::test]

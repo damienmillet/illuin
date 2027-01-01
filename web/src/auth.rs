@@ -5,7 +5,10 @@
 //! locked out after upgrading. Authentication is enforced as soon as the
 //! first user is created with `illuin user add`.
 
-use crate::AppState;
+use crate::{
+    authorization::{allows, dashboard_permission, Access},
+    AppState,
+};
 use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::Argon2;
@@ -74,6 +77,22 @@ pub enum AuthContext {
     SetupMode,
 }
 
+impl AuthContext {
+    pub fn access(&self) -> Option<Access> {
+        match self {
+            Self::Authenticated(user) => Some(user.role.into()),
+            Self::SetupMode => None,
+        }
+    }
+
+    pub fn can_write(&self) -> bool {
+        match self {
+            Self::Authenticated(user) => user.role.can_write(),
+            Self::SetupMode => true,
+        }
+    }
+}
+
 /// Hash a password with argon2id.
 pub fn hash_password(password: &str) -> anyhow::Result<String> {
     let salt = SaltString::generate(&mut OsRng);
@@ -127,32 +146,33 @@ pub fn routes(state: AppState) -> Router {
 /// Requests with a valid session cookie proceed with an [`AuthContext`] in
 /// their extensions. When no user account exists yet, requests proceed in
 /// setup mode. Otherwise they are redirected to the login page.
-pub async fn require_auth(
-    State(state): State<AppState>,
-    mut request: Request,
-    next: Next,
-) -> Response {
+pub async fn require_auth(State(state): State<AppState>, request: Request, next: Next) -> Response {
     if let Some(token) = extract_cookie(request.headers(), SESSION_COOKIE) {
         let token_hash = hash_token(&token);
         if let Ok(Some(user)) = state.storage.get_session_user(&token_hash).await {
-            request
-                .extensions_mut()
-                .insert(AuthContext::Authenticated(user));
-            return next.run(request).await;
+            return next_with_context(request, next, AuthContext::Authenticated(user)).await;
         }
     }
 
     match state.storage.count_users().await {
-        Ok(0) => {
-            request.extensions_mut().insert(AuthContext::SetupMode);
-            next.run(request).await
-        }
+        Ok(0) => next_with_context(request, next, AuthContext::SetupMode).await,
         Ok(_) => Redirect::to("/login").into_response(),
         Err(error) => {
             tracing::error!(%error, "Failed to count users");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
+}
+
+async fn next_with_context(mut request: Request, next: Next, context: AuthContext) -> Response {
+    if let Some(access) = context.access() {
+        let permission = dashboard_permission(request.method(), request.uri().path());
+        if !allows(access, permission) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    }
+    request.extensions_mut().insert(context);
+    next.run(request).await
 }
 
 #[derive(Deserialize)]
@@ -249,7 +269,7 @@ fn session_cookie(config: &AuthConfig, token: &str) -> String {
     cookie
 }
 
-fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+pub(crate) fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     headers
         .get_all(header::COOKIE)
         .iter()

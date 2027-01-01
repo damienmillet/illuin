@@ -778,6 +778,7 @@ async fn dashboard_index(
         Ok(value) => value,
         Err(status) => return dashboard_error(status),
     };
+    let can_write = ctx.can_write();
     let cards = if pages.is_empty() {
         "<p class=\"muted\">No status pages yet. Create the first one below.</p>".to_string()
     } else {
@@ -797,25 +798,40 @@ async fn dashboard_index(
                     let description = page.page.description.as_ref().map_or_else(String::new, |description| {
                         format!("<p>{}</p>", escape_html(description))
                     });
+                    let edit_link = if can_write {
+                        format!(
+                            "<p><a href=\"/dashboard/status-pages/{}/edit\">Edit page</a></p>",
+                            page.page.id
+                        )
+                    } else {
+                        String::new()
+                    };
                     format!(
-                        "<li class=\"page-card\"><h2>{}</h2>{}<p class=\"muted\">/status/{} · {} monitor(s)</p>{}<p><a href=\"/dashboard/status-pages/{}/edit\">Edit page</a></p></li>",
+                        "<li class=\"page-card\"><h2>{}</h2>{}<p class=\"muted\">/status/{} · {} monitor(s)</p>{}{}</li>",
                         escape_html(&page.page.name),
                         publication,
                         escape_html(&page.page.slug),
                         page.monitor_ids.len(),
                         description,
-                        page.page.id,
+                        edit_link,
                     )
                 })
                 .collect::<Vec<_>>()
                 .join(""),
         )
     };
-    let content = format!(
-        "<p>Publish a curated set of monitor names, current states, and 24-hour uptime percentages.</p>{}<h2>Create status page</h2>{}",
-        cards,
-        editor_form("/dashboard/status-pages", None, &monitors),
-    );
+    let content = if can_write {
+        format!(
+            "<p>Publish a curated set of monitor names, current states, and 24-hour uptime percentages.</p>{}<h2>Create status page</h2>{}",
+            cards,
+            editor_form("/dashboard/status-pages", None, &monitors),
+        )
+    } else {
+        format!(
+            "<p>Publish a curated set of monitor names, current states, and 24-hour uptime percentages.</p>{}<p class=\"muted\">Your viewer role is read-only.</p>",
+            cards
+        )
+    };
     (
         StatusCode::OK,
         Html(dashboard_layout("Status pages", &ctx, &content)),

@@ -23,13 +23,23 @@ pub fn routes(state: AppState) -> Router {
 
 pub(crate) fn auth_bar(ctx: &AuthContext) -> String {
     match ctx {
-        AuthContext::Authenticated(user) => format!(
-            r#"<div class="auth-bar">
-            <span>Signed in as <strong>{}</strong></span>
+        AuthContext::Authenticated(user) => {
+            let users_link = if user.role.can_manage_users() {
+                r#"<a href="/dashboard/users">Manage users</a>"#
+            } else {
+                ""
+            };
+            format!(
+                r#"<div class="auth-bar">
+            <span>Signed in as <strong>{}</strong> ({})</span>
+            {}
             <form method="post" action="/logout"><button type="submit" class="link-button">Sign out</button></form>
         </div>"#,
-            escape_html(&user.username)
-        ),
+                escape_html(&user.username),
+                user.role,
+                users_link
+            )
+        }
         AuthContext::SetupMode => r#"<div class="setup-banner" role="alert">
             <strong>Setup mode:</strong> no user account exists yet, so this dashboard is unprotected.
             Create one with <code>illuin user add &lt;username&gt;</code> on the server to enable authentication.
