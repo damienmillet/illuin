@@ -220,24 +220,38 @@ timezone = "Europe/Paris"
 
 ## Dashboard Authentication
 
-The dashboard is protected by user accounts with cookie-based sessions. The REST API keeps its separate Bearer token authentication (`ILLUIN_ADMIN_TOKEN`), and MCP keeps its dedicated tokens.
+The dashboard uses user accounts with cookie-based sessions. Roles are enforced server-side on both dashboard and REST routes; hiding a button is never the security control.
 
-While **no user account exists**, the dashboard stays reachable in *setup mode* and displays a warning banner, so existing installations are not locked out after upgrading. Authentication is enforced as soon as the first user is created.
+| Role | Dashboard and operational REST | User/role administration | API token administration |
+|------|-------------------------------|--------------------------|--------------------------|
+| `owner` | Full read/write management | Allowed | Allowed |
+| `admin` | Operational read/write management (monitors, incidents, maintenance, status pages, notifications) | Forbidden (`403`) | Forbidden (`403`) |
+| `viewer` | Read-only access | Forbidden (`403`) | Forbidden (`403`) |
+
+The first user is always `owner`, including when an older database is migrated. Later users default to `viewer`; an explicit role can be supplied with `--role owner|admin|viewer`. The last owner cannot be demoted or deleted. Role changes are reloaded from SQLite on every session request, so they take effect without waiting for a new login.
 
 ```bash
-# Create the first user (run on the server, against the same database as the service)
+# Create the first owner (run on the server, against the service database)
 sudo illuin user add admin --config /etc/illuin/illuin.toml --database /var/lib/illuin/illuin.db
 # The password is read from stdin if --password is omitted (minimum 8 characters)
 
-sudo illuin user list    # List users
-sudo illuin user remove admin
+# Later users default to viewer; choose an explicit role when needed
+sudo illuin user add viewer --role viewer
+sudo illuin user add operator --role admin
+sudo illuin user list
+sudo illuin user set-role viewer admin
+sudo illuin user remove viewer
 ```
 
-Once a user exists, dashboard routes redirect to `/login`. Sessions use an `HttpOnly`, `SameSite=Lax` cookie; only a SHA-256 hash of the session token is stored in the database, and passwords are hashed with argon2id. Set `ILLUIN_SECURE_COOKIES=1` when serving over HTTPS (e.g. behind a reverse proxy). `ILLUIN_SESSION_TTL_SECONDS` controls the session lifetime.
+The local CLI is a trusted server-administrator channel. Owners can also manage users at `/dashboard/users` and through `GET /api/users`, `POST /api/users/{id}/role`, and `DELETE /api/users/{id}`; those routes return `403` for admin and viewer sessions. User responses never contain password hashes.
+
+While **no user account exists**, the dashboard stays reachable in *setup mode* and displays a warning banner. Once a user exists, anonymous dashboard requests redirect safely to `/login`; authenticated but forbidden requests return `403`. REST requests accept the same session cookie or a Bearer credential. The legacy `ILLUIN_ADMIN_TOKEN` is an owner credential. Scoped API tokens retain their narrower contract: `read` maps to viewer read access and `write` maps to admin operational access, but neither scope can manage users, roles, or API tokens. Without an admin token and without users, legacy operational API access remains available while management routes stay forbidden; with users, anonymous API requests receive `401`.
+
+Sessions use an `HttpOnly`, `SameSite=Lax` cookie; only a SHA-256 hash of the session token is stored, and passwords are hashed with argon2id. Set `ILLUIN_SECURE_COOKIES=1` behind HTTPS. `ILLUIN_SESSION_TTL_SECONDS` controls the session lifetime. Public status pages, badges, metrics, health endpoints, and push heartbeats keep their existing anonymous or dedicated-token behavior.
 
 ## Public Status Pages
 
-Operators manage pages at `/dashboard/status-pages`. These routes use the same session middleware and setup-mode behavior as the rest of the dashboard: once a user exists, editing requires a valid session; while no user exists, the setup warning remains visible and editing is unprotected. REST management uses the separate admin Bearer token when `ILLUIN_ADMIN_TOKEN` is configured.
+Operators manage pages at `/dashboard/status-pages`. These routes use the same session middleware and setup-mode behavior as the rest of the dashboard: viewers have read-only access, while admin and owner roles can create, edit, and delete pages. REST management uses the same role matrix with a session or Bearer credential.
 
 A published page is anonymously readable at `/status/{slug}` without an admin, MCP, or session token. Slugs are unique and contain 1–64 lowercase letters, digits, or interior hyphens. Draft (unpublished) pages and unknown slugs both return `404`. Publishing, editing, and replacing monitor associations take effect immediately; deleting a page removes its associations without deleting its monitors.
 
@@ -476,15 +490,15 @@ External HTTP delivery and SQLite cannot be committed atomically. If the process
 
 ## API
 
-All API endpoints require `Authorization: Bearer <token>` header when `ILLUIN_ADMIN_TOKEN` is set, except the dedicated push heartbeat endpoint, which requires its own push token.
+API endpoints accept a dashboard session cookie or `Authorization: Bearer <token>` when credentials are required, except the dedicated push heartbeat endpoint, which requires its own push token. The permission matrix in [Dashboard Authentication](#dashboard-authentication) applies centrally.
 
 Unknown routes return `404 Not Found`: a JSON body `{"error": "not found", "path": "..."}` for `/api/*` paths, an HTML page for all other paths.
 
 ### Scoped API tokens
 
-Revocable API tokens complement the admin break-glass token. `POST /api/tokens` with `{"name":"CI","scope":"read"}` or `{"scope":"write"}` creates a token; `GET /api/tokens` lists metadata; and `DELETE /api/tokens/{id}` revokes it. These management routes require `ILLUIN_ADMIN_TOKEN` and return `403` for every scoped token, including write tokens. When no admin token is configured, the existing open API behavior is preserved for normal routes, but token management remains forbidden.
+Revocable API tokens complement the owner break-glass token. `POST /api/tokens` with `{"name":"CI","scope":"read"}` or `{"scope":"write"}` creates a token; `GET /api/tokens` lists metadata; and `DELETE /api/tokens/{id}` revokes it. These management routes require an owner credential and return `403` for admin/viewer sessions and every scoped token, including write tokens. When no admin token is configured and no users exist, the existing open API behavior is preserved for normal routes, but token management remains forbidden.
 
-Read tokens allow `GET`, `HEAD`, and `OPTIONS`; mutations return `403`. Write tokens allow reads and mutations but cannot manage tokens. The admin credential retains full access. Unknown and revoked tokens receive `401`, and revocation persists in SQLite across restarts. To rotate a token, create its replacement and then revoke the old ID.
+Read tokens allow `GET`, `HEAD`, and `OPTIONS`; mutations return `403`. Write tokens allow operational reads and mutations but cannot manage tokens or users. The owner credential retains full access. Unknown and revoked tokens receive `401`, and revocation persists in SQLite across restarts. To rotate a token, create its replacement and then revoke the old ID.
 
 Raw tokens are generated with high-entropy randomness and returned only in the creation response. Only their SHA-256 hashes are stored (migration 7); authentication compares hashes in constant time. List responses and logs contain neither raw tokens nor hashes. Authorization is applied centrally to the API router so new routes inherit scope checks. Dedicated push heartbeat tokens and MCP read/write authentication remain independent and unchanged.
 

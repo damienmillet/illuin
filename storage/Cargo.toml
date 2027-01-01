@@ -16,3 +16,6 @@ uuid.workspace = true
 jiff.workspace = true
 rusqlite = { version = "0.32", features = ["bundled", "uuid"] }
 tokio-rusqlite = "0.6"
+
+[dev-dependencies]
+tempfile.workspace = true

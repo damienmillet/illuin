@@ -159,6 +159,19 @@ CREATE INDEX IF NOT EXISTS idx_api_tokens_hash
 ON api_tokens(token_hash);
 "#;
 
+pub const MIGRATION_8: &str = r#"
+UPDATE users
+SET role = 'viewer'
+WHERE role NOT IN ('owner', 'admin', 'viewer');
+
+UPDATE users
+SET role = 'owner'
+WHERE id = (
+    SELECT id FROM users ORDER BY created_at, id LIMIT 1
+)
+AND NOT EXISTS (SELECT 1 FROM users WHERE role = 'owner');
+"#;
+
 /// All migrations in order.
 pub const MIGRATIONS: &[&str] = &[
     MIGRATION_1,
@@ -168,4 +181,5 @@ pub const MIGRATIONS: &[&str] = &[
     MIGRATION_5,
     MIGRATION_6,
     MIGRATION_7,
+    MIGRATION_8,
 ];

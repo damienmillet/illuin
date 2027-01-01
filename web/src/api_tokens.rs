@@ -1,12 +1,13 @@
-//! Scoped API token authentication and admin-only token management.
+//! Scoped API token authentication and owner-only token management.
 
 use crate::{
-    auth::{generate_session_token, hash_token},
+    auth::{extract_cookie, generate_session_token, hash_token, SESSION_COOKIE},
+    authorization::{allows, api_permission, Access},
     AppState,
 };
 use axum::{
     extract::{Path, Request, State},
-    http::{header, HeaderValue, Method, StatusCode},
+    http::{header, HeaderValue, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -16,14 +17,6 @@ use illuin_storage::{ApiTokenRecord, ApiTokenScope};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Credential {
-    Admin,
-    LegacyOpen,
-    Read,
-    Write,
-}
 
 fn constant_time_eq(first: &str, second: &str) -> bool {
     first.as_bytes().ct_eq(second.as_bytes()).into()
@@ -45,22 +38,16 @@ pub async fn authorize(
     if request.uri().path().starts_with("/api/push/") {
         return next.run(request).await;
     }
-    let management =
-        request.uri().path() == "/api/tokens" || request.uri().path().starts_with("/api/tokens/");
     let supplied = bearer(&request).map(str::to_string);
+    let session_token = extract_cookie(request.headers(), SESSION_COOKIE);
     let admin = state.admin_token.as_deref().filter(|expected| {
         supplied
             .as_deref()
             .is_some_and(|token| constant_time_eq(token, expected))
     });
-    let credential = if admin.is_some() {
-        Credential::Admin
-    } else if state.admin_token.is_none() && supplied.is_none() {
-        Credential::LegacyOpen
-    } else {
-        let Some(raw) = supplied.as_deref() else {
-            return StatusCode::UNAUTHORIZED.into_response();
-        };
+    let access = if admin.is_some() {
+        Access::Owner
+    } else if let Some(raw) = supplied.as_deref() {
         let hash = hash_token(raw);
         let tokens = match state.storage.list_api_tokens().await {
             Ok(tokens) => tokens,
@@ -73,19 +60,31 @@ pub async fn authorize(
             .into_iter()
             .find(|token| token.revoked_at.is_none() && constant_time_eq(&hash, &token.token_hash));
         match token {
-            Some(token) if token.scope == ApiTokenScope::Read => Credential::Read,
-            Some(token) if token.scope == ApiTokenScope::Write => Credential::Write,
+            Some(token) if token.scope == ApiTokenScope::Read => Access::Viewer,
+            Some(token) if token.scope == ApiTokenScope::Write => Access::Admin,
             _ => return StatusCode::UNAUTHORIZED.into_response(),
         }
+    } else {
+        match session_access(&state, session_token).await {
+            Ok(Some(access)) => access,
+            Ok(None) => {
+                if state.admin_token.is_some() {
+                    return StatusCode::UNAUTHORIZED.into_response();
+                }
+                match state.storage.count_users().await {
+                    Ok(0) => Access::LegacyOpen,
+                    Ok(_) => return StatusCode::UNAUTHORIZED.into_response(),
+                    Err(error) => {
+                        tracing::error!(%error, "Failed to count users for API authentication");
+                        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                    }
+                }
+            }
+            Err(status) => return status.into_response(),
+        }
     };
-    if management && credential != Credential::Admin {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let read_only = matches!(
-        request.method(),
-        &Method::GET | &Method::HEAD | &Method::OPTIONS
-    );
-    if !read_only && credential == Credential::Read {
+    let permission = api_permission(request.method(), request.uri().path());
+    if !allows(access, permission) {
         return StatusCode::FORBIDDEN.into_response();
     }
     if let Some(expected) = state.admin_token.as_deref() {
@@ -94,6 +93,23 @@ pub async fn authorize(
         }
     }
     next.run(request).await
+}
+
+async fn session_access(
+    state: &AppState,
+    token: Option<String>,
+) -> Result<Option<Access>, StatusCode> {
+    let Some(token) = token else {
+        return Ok(None);
+    };
+    match state.storage.get_session_user(&hash_token(&token)).await {
+        Ok(Some(user)) => Ok(Some(user.role.into())),
+        Ok(None) => Ok(None),
+        Err(error) => {
+            tracing::error!(%error, "Failed to load session user for API authentication");
+            Err(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+    }
 }
 
 pub fn management_routes() -> Router<AppState> {
@@ -241,7 +257,7 @@ mod tests {
     use crate::{build_router, mcp::McpConfig, runtime::MonitorRuntime};
     use axum::{
         body::{to_bytes, Body},
-        http::Request,
+        http::{Method, Request},
     };
     use illuin_storage::{SqliteStorage, Storage};
     use serde_json::Value;

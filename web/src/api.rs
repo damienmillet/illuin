@@ -68,6 +68,7 @@ pub fn routes(state: AppState) -> Router {
                 .delete(delete_status_page),
         )
         .merge(crate::api_tokens::management_routes())
+        .merge(crate::users::api_routes())
         .with_state(state.clone());
     app.layer(middleware::from_fn_with_state(
         state,
