@@ -465,8 +465,8 @@ impl Storage for SqliteStorage {
         self.conn
             .call(move |conn| {
                 conn.execute(
-                    "UPDATE incidents SET resolved_at = datetime('now'), state = 'up' WHERE id = ?1",
-                    rusqlite::params![id.to_string()],
+                    "UPDATE incidents SET resolved_at = ?2, state = 'up' WHERE id = ?1",
+                    rusqlite::params![id.to_string(), jiff::Timestamp::now().to_string()],
                 )?;
                 Ok(())
             })
@@ -1174,6 +1174,50 @@ mod tests {
         storage.delete_monitor(monitor.id).await.unwrap();
 
         assert!(storage.get_push_token(monitor.id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn resolved_incident_timestamps_survive_retention() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        storage.migrate().await.unwrap();
+        let monitor = push_monitor();
+        storage.create_monitor(&monitor).await.unwrap();
+        let resolved = Incident::new(monitor.id, IncidentCause::Timeout, "Resolved".to_string());
+        storage.create_incident(&resolved).await.unwrap();
+        storage.resolve_incident(resolved.id).await.unwrap();
+        let resolved_id = resolved.id;
+        let stored = storage
+            .conn
+            .call(move |conn| {
+                Ok(conn.query_row(
+                    "SELECT resolved_at FROM incidents WHERE id = ?1",
+                    rusqlite::params![resolved_id.to_string()],
+                    |row| row.get::<_, String>(0),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert!(stored.parse::<jiff::Timestamp>().is_ok());
+
+        let mut legacy = Incident::new(monitor.id, IncidentCause::Timeout, "Legacy".to_string());
+        legacy.started_at = "2025-12-31T23:00:00Z".parse().unwrap();
+        storage.create_incident(&legacy).await.unwrap();
+        let legacy_id = legacy.id;
+        storage
+            .conn
+            .call(move |conn| {
+                Ok(conn.execute(
+                    "UPDATE incidents SET resolved_at = '2026-01-01 00:00:00' WHERE id = ?1",
+                    rusqlite::params![legacy_id.to_string()],
+                )?)
+            })
+            .await
+            .unwrap();
+
+        storage
+            .enforce_retention(90, jiff::Timestamp::now())
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
