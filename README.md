@@ -118,7 +118,7 @@ Configuration is done via TOML file or environment variables.
 
 Illuin reads environment variables from the process environment only: `.env` files are **not** loaded automatically. When running as a systemd service, place them in `/etc/illuin/illuin.env` (loaded by the service via `EnvironmentFile`, see [Installation](#installation)).
 
-At startup, Illuin loads `illuin.toml` (or the file passed with `--config`). Configured monitors are created or updated by explicit `id` when provided, otherwise by name without changing their IDs; monitors created through the API are left untouched. Maintenance windows are declarative: entries are created or updated by `id`, or by unique name when `id` is omitted, and windows absent from the file are deleted, including windows created through the API. A missing config file is allowed and leaves API-created windows untouched, but an invalid one prevents startup.
+At startup, Illuin loads `illuin.toml` (or the file passed with `--config`). Configured monitors are created or updated by explicit `id` when provided, otherwise by name without changing their IDs; monitors created through the API are left untouched. Maintenance windows are declarative: entries are created or updated by `id`, or by unique name when `id` is omitted, and windows absent from the file are deleted, including windows created through the API. A missing config file is allowed and leaves API-created windows untouched, but an invalid one prevents startup. Syntax and semantic validation errors include 1-based source line numbers; duplicate entries point to the later conflicting entry.
 
 When the same setting is defined in several places, precedence is: CLI flag, environment variable, TOML file, then built-in default.
 

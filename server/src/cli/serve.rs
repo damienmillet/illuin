@@ -405,11 +405,17 @@ mod tests {
     fn test_invalid_config_is_rejected() {
         let directory = tempfile::tempdir().expect("Temporary directory should be created");
         let path = directory.path().join("illuin.toml");
-        std::fs::write(&path, "[[monitors]]\nname = \"Broken\"\ntype = \"http\"\n")
-            .expect("Test config should be written");
+        std::fs::write(
+            &path,
+            "[[monitors]]\nname = \"Broken\"\ntype = \"http\"\nurl = \"invalid\"\n",
+        )
+        .expect("Test config should be written");
 
         let error = load_config(&path).expect_err("Invalid config should be rejected");
         assert!(error.to_string().contains("Invalid configuration"));
+        assert!(error
+            .to_string()
+            .contains("Line 4: Monitor 'Broken': HTTP URL must start"));
     }
 
     #[tokio::test]

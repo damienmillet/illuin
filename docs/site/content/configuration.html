@@ -1,5 +1,5 @@
 <h1>Configuration</h1>
-<p>Illuin loads TOML at startup and validates it before serving. Invalid configuration is rejected with a list of errors rather than being silently ignored.</p>
+<p>Illuin loads TOML at startup and validates it before serving. Invalid configuration is rejected with a list of errors rather than being silently ignored. Syntax and semantic errors include 1-based source line numbers, and duplicate entries point to the later conflicting entry.</p>
 <h2 id="example">Minimal example</h2>
 <pre><code>[server]
 host = "127.0.0.1"

@@ -1,31 +1,57 @@
-use crate::model::{MaintenanceRecurrence, MaintenanceWindow};
+use crate::model::{FieldError, MaintenanceRecurrence, MaintenanceWindow};
 use jiff::{civil::DateTime, tz::TimeZone, Timestamp, ToSpan};
 
 impl MaintenanceWindow {
     pub fn validate(&self) -> Result<(), Vec<String>> {
+        let errors = self
+            .validate_fields()
+            .into_iter()
+            .map(|error| error.message)
+            .collect::<Vec<_>>();
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+    }
+
+    pub(crate) fn validate_fields(&self) -> Vec<FieldError> {
         let mut errors = Vec::new();
 
         if self.name.trim().is_empty() {
-            errors.push("Maintenance window name cannot be empty".to_string());
+            errors.push(FieldError::new(
+                "name",
+                "Maintenance window name cannot be empty",
+            ));
         }
 
         match (&self.monitor_id, &self.group) {
             (None, None) => {
-                errors.push("Maintenance window must target a monitor or a group".to_string());
+                errors.push(FieldError::new(
+                    "",
+                    "Maintenance window must target a monitor or a group",
+                ));
             }
             (Some(_), Some(_)) => {
-                errors.push(
-                    "Maintenance window cannot target both a monitor and a group".to_string(),
-                );
+                errors.push(FieldError::new(
+                    "",
+                    "Maintenance window cannot target both a monitor and a group",
+                ));
             }
             (None, Some(group)) if group.trim().is_empty() => {
-                errors.push("Maintenance window group cannot be empty".to_string());
+                errors.push(FieldError::new(
+                    "group",
+                    "Maintenance window group cannot be empty",
+                ));
             }
             _ => {}
         }
 
         if self.start >= self.end {
-            errors.push("Maintenance window start must be before its end".to_string());
+            errors.push(FieldError::new(
+                "start",
+                "Maintenance window start must be before its end",
+            ));
         } else {
             let duration = self.end.duration_since(self.start);
             let maximum_seconds = match self.recurrence {
@@ -36,27 +62,29 @@ impl MaintenanceWindow {
             if maximum_seconds
                 .is_some_and(|maximum| duration > jiff::SignedDuration::from_secs(maximum))
             {
-                errors.push(match self.recurrence {
-                    MaintenanceRecurrence::Daily => {
-                        "Daily maintenance windows cannot exceed 24 hours".to_string()
-                    }
-                    MaintenanceRecurrence::Weekly => {
-                        "Weekly maintenance windows cannot exceed 7 days".to_string()
-                    }
-                    MaintenanceRecurrence::None => unreachable!(),
-                });
+                errors.push(FieldError::new(
+                    "recurrence",
+                    match self.recurrence {
+                        MaintenanceRecurrence::Daily => {
+                            "Daily maintenance windows cannot exceed 24 hours".to_string()
+                        }
+                        MaintenanceRecurrence::Weekly => {
+                            "Weekly maintenance windows cannot exceed 7 days".to_string()
+                        }
+                        MaintenanceRecurrence::None => unreachable!(),
+                    },
+                ));
             }
         }
 
         if let Err(error) = TimeZone::get(&self.timezone) {
-            errors.push(format!("Invalid maintenance window timezone: {error}"));
+            errors.push(FieldError::new(
+                "timezone",
+                format!("Invalid maintenance window timezone: {error}"),
+            ));
         }
 
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(errors)
-        }
+        errors
     }
 
     pub fn is_active_at(&self, now: Timestamp) -> Result<bool, jiff::Error> {

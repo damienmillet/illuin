@@ -2,7 +2,8 @@
 
 use crate::model::{MaintenanceWindow, Monitor, MonitorConfig, MonitorType};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{collections::HashMap, ops::Range, path::Path};
+use toml_edit::{ImDocument, Item, TableLike, Value};
 
 /// Application configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -256,6 +257,107 @@ fn valid_telegram_chat_id(value: &str) -> bool {
     })
 }
 
+#[derive(Default)]
+struct SourceLines {
+    lines: HashMap<String, usize>,
+}
+
+impl SourceLines {
+    fn new(content: &str) -> Option<Self> {
+        let document = ImDocument::parse(content).ok()?;
+        let mut line_starts = vec![0];
+        for (index, byte) in content.bytes().enumerate() {
+            if byte == b'\n' {
+                line_starts.push(index + 1);
+            }
+        }
+        let mut lines = HashMap::new();
+        collect_table(document.as_table(), "", &line_starts, &mut lines);
+        Some(Self { lines })
+    }
+
+    fn line(&self, block: &str, field: &str) -> Option<usize> {
+        let path = if field.is_empty() {
+            block.to_string()
+        } else {
+            format!("{block}.{field}")
+        };
+        self.lines
+            .get(&path)
+            .or_else(|| self.lines.get(block))
+            .copied()
+    }
+}
+
+fn record_span(
+    lines: &mut HashMap<String, usize>,
+    line_starts: &[usize],
+    path: &str,
+    span: Option<Range<usize>>,
+) {
+    if let Some(span) = span {
+        let line = match line_starts.binary_search(&span.start) {
+            Ok(index) => index + 1,
+            Err(index) => index,
+        };
+        lines.insert(path.to_string(), line);
+    }
+}
+
+fn collect_table(
+    table: &dyn TableLike,
+    prefix: &str,
+    line_starts: &[usize],
+    lines: &mut HashMap<String, usize>,
+) {
+    for (key, item) in table.iter() {
+        let path = if prefix.is_empty() {
+            key.to_string()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        record_span(lines, line_starts, &path, item.span());
+        match item {
+            Item::Table(table) => collect_table(table, &path, line_starts, lines),
+            Item::ArrayOfTables(array) => {
+                for (index, table) in array.iter().enumerate() {
+                    let child_path = format!("{path}.{index}");
+                    record_span(lines, line_starts, &child_path, table.span());
+                    collect_table(table, &child_path, line_starts, lines);
+                }
+            }
+            Item::Value(value) => collect_value(value, &path, line_starts, lines),
+            Item::None => {}
+        }
+    }
+}
+
+fn collect_value(
+    value: &Value,
+    path: &str,
+    line_starts: &[usize],
+    lines: &mut HashMap<String, usize>,
+) {
+    match value {
+        Value::Array(array) => {
+            for (index, value) in array.iter().enumerate() {
+                let child_path = format!("{path}.{index}");
+                record_span(lines, line_starts, &child_path, value.span());
+                collect_value(value, &child_path, line_starts, lines);
+            }
+        }
+        Value::InlineTable(table) => collect_table(table, path, line_starts, lines),
+        _ => {}
+    }
+}
+
+fn config_error(source: &SourceLines, block: &str, field: &str, message: String) -> ConfigError {
+    ConfigError {
+        message,
+        line: source.line(block, field),
+    }
+}
+
 impl Config {
     /// Load configuration from a TOML file.
     pub fn load<P: AsRef<Path>>(path: P) -> Result<Self, Vec<ConfigError>> {
@@ -279,41 +381,49 @@ impl Config {
             }]
         })?;
 
-        config.validate()
+        config.validate(&SourceLines::new(content).unwrap_or_default())
     }
 
     /// Validate the configuration.
-    fn validate(&self) -> Result<Self, Vec<ConfigError>> {
+    fn validate(&self, source: &SourceLines) -> Result<Self, Vec<ConfigError>> {
         let mut errors = Vec::new();
 
         // Validate server config
         if self.server.port == 0 {
-            errors.push(ConfigError {
-                message: "Server port cannot be 0".to_string(),
-                line: None,
-            });
+            errors.push(config_error(
+                source,
+                "server",
+                "port",
+                "Server port cannot be 0".to_string(),
+            ));
         }
 
         // Validate database config
         if self.database.path.trim().is_empty() {
-            errors.push(ConfigError {
-                message: "Database path cannot be empty".to_string(),
-                line: None,
-            });
+            errors.push(config_error(
+                source,
+                "database",
+                "path",
+                "Database path cannot be empty".to_string(),
+            ));
         }
 
         if self.database.retention_days == 0 {
-            errors.push(ConfigError {
-                message: "Retention days must be at least 1".to_string(),
-                line: None,
-            });
+            errors.push(config_error(
+                source,
+                "database",
+                "retention_days",
+                "Retention days must be at least 1".to_string(),
+            ));
         }
 
         if self.reminders.interval_seconds == 0 {
-            errors.push(ConfigError {
-                message: "Reminder interval must be at least 1 second".to_string(),
-                line: None,
-            });
+            errors.push(config_error(
+                source,
+                "reminders",
+                "interval_seconds",
+                "Reminder interval must be at least 1 second".to_string(),
+            ));
         }
 
         for (index, notification) in self.notifications.iter().enumerate() {
@@ -329,9 +439,14 @@ impl Config {
             else {
                 continue;
             };
-            let error = |message: String| ConfigError {
-                message: format!("Notification channel {index} SMTP: {message}"),
-                line: None,
+            let block = format!("notifications.{index}");
+            let error = |field: &str, message: String| {
+                config_error(
+                    source,
+                    &block,
+                    field,
+                    format!("Notification channel {index} SMTP: {message}"),
+                )
             };
             if host.trim().is_empty()
                 || host.contains("://")
@@ -339,27 +454,44 @@ impl Config {
                 || host.chars().any(char::is_whitespace)
             {
                 errors.push(error(
+                    "host",
                     "host must be a non-empty hostname without a scheme or userinfo".to_string(),
                 ));
             }
             if *port == 0 {
-                errors.push(error("port must be between 1 and 65535".to_string()));
+                errors.push(error(
+                    "port",
+                    "port must be between 1 and 65535".to_string(),
+                ));
             }
             if !valid_email(sender) {
-                errors.push(error("sender must be a valid email address".to_string()));
+                errors.push(error(
+                    "sender",
+                    "sender must be a valid email address".to_string(),
+                ));
             }
             if recipients.is_empty() {
-                errors.push(error("at least one recipient is required".to_string()));
+                errors.push(error(
+                    "recipients",
+                    "at least one recipient is required".to_string(),
+                ));
             }
-            for recipient in recipients {
+            for (recipient_index, recipient) in recipients.iter().enumerate() {
                 if !valid_email(recipient) {
                     errors.push(error(
+                        &format!("recipients.{recipient_index}"),
                         "every recipient must be a valid email address".to_string(),
                     ));
                 }
             }
             if username_env.trim().is_empty() || password_env.trim().is_empty() {
+                let field = if username_env.trim().is_empty() {
+                    "username_env"
+                } else {
+                    "password_env"
+                };
                 errors.push(error(
+                    field,
                     "credential environment variable names cannot be empty".to_string(),
                 ));
             }
@@ -369,99 +501,101 @@ impl Config {
             let NotificationConfig::Telegram { chat_id, token_env } = notification else {
                 continue;
             };
-            let error = |message: String| ConfigError {
-                message: format!("Notification channel {index} Telegram: {message}"),
-                line: None,
+            let block = format!("notifications.{index}");
+            let error = |field: &str, message: String| {
+                config_error(
+                    source,
+                    &block,
+                    field,
+                    format!("Notification channel {index} Telegram: {message}"),
+                )
             };
             if !valid_telegram_chat_id(chat_id) {
                 errors.push(error(
+                    "chat_id",
                     "chat_id must be a non-zero integer or a valid @channel_username".to_string(),
                 ));
             }
             if token_env.trim().is_empty() {
-                errors.push(error("token_env cannot be empty".to_string()));
+                errors.push(error("token_env", "token_env cannot be empty".to_string()));
             }
         }
 
         // Validate monitors
         for (i, entry) in self.monitors.iter().enumerate() {
+            let block = format!("monitors.{i}");
             let monitor = entry.to_monitor();
-            if let Err(monitor_errors) = monitor.validate() {
-                for err in monitor_errors {
-                    errors.push(ConfigError {
-                        message: format!("Monitor '{}': {}", entry.name, err),
-                        line: None,
-                    });
-                }
+            for error in monitor.validate_fields() {
+                errors.push(config_error(
+                    source,
+                    &block,
+                    error.field,
+                    format!("Monitor '{}': {}", entry.name, error.message),
+                ));
             }
 
             // Check for duplicate names
-            if self
-                .monitors
+            if self.monitors[..i]
                 .iter()
-                .filter(|m| m.name == entry.name)
-                .count()
-                > 1
+                .any(|monitor| monitor.name == entry.name)
             {
-                errors.push(ConfigError {
-                    message: format!("Duplicate monitor name: '{}'", entry.name),
-                    line: None,
-                });
+                errors.push(config_error(
+                    source,
+                    &block,
+                    "name",
+                    format!("Duplicate monitor name: '{}'", entry.name),
+                ));
             }
 
             if let Some(id) = entry.id {
-                if self
-                    .monitors
+                if self.monitors[..i]
                     .iter()
-                    .filter(|monitor| monitor.id == Some(id))
-                    .count()
-                    > 1
+                    .any(|monitor| monitor.id == Some(id))
                 {
-                    errors.push(ConfigError {
-                        message: format!("Duplicate monitor id: '{id}'"),
-                        line: None,
-                    });
+                    errors.push(config_error(
+                        source,
+                        &block,
+                        "id",
+                        format!("Duplicate monitor id: '{id}'"),
+                    ));
                 }
             }
-
-            let _ = i;
         }
 
-        for window in &self.maintenance {
-            if let Err(window_errors) = window.validate() {
-                for error in window_errors {
-                    errors.push(ConfigError {
-                        message: format!("Maintenance window '{}': {}", window.name, error),
-                        line: None,
-                    });
-                }
+        for (i, window) in self.maintenance.iter().enumerate() {
+            let block = format!("maintenance.{i}");
+            for error in window.validate_fields() {
+                errors.push(config_error(
+                    source,
+                    &block,
+                    error.field,
+                    format!("Maintenance window '{}': {}", window.name, error.message),
+                ));
             }
 
-            if self
-                .maintenance
+            if self.maintenance[..i]
                 .iter()
-                .filter(|candidate| candidate.name == window.name)
-                .count()
-                > 1
+                .any(|candidate| candidate.name == window.name)
             {
-                errors.push(ConfigError {
-                    message: format!("Duplicate maintenance window name: '{}'", window.name),
-                    line: None,
-                });
+                errors.push(config_error(
+                    source,
+                    &block,
+                    "name",
+                    format!("Duplicate maintenance window name: '{}'", window.name),
+                ));
             }
 
             if !window.id.is_nil()
-                && self
-                    .maintenance
+                && self.maintenance[..i]
                     .iter()
-                    .filter(|candidate| candidate.id == window.id)
-                    .count()
-                    > 1
+                    .any(|candidate| candidate.id == window.id)
             {
-                errors.push(ConfigError {
-                    message: format!("Duplicate maintenance window id: '{}'", window.id),
-                    line: None,
-                });
+                errors.push(config_error(
+                    source,
+                    &block,
+                    "id",
+                    format!("Duplicate maintenance window id: '{}'", window.id),
+                ));
             }
         }
 
@@ -476,6 +610,21 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assert_error_line(errors: &[ConfigError], message: &str, line: usize) {
+        let error = errors
+            .iter()
+            .find(|error| error.message.contains(message))
+            .unwrap_or_else(|| panic!("missing error containing {message:?}: {errors:?}"));
+        assert_eq!(error.line, Some(line), "unexpected error: {error:?}");
+    }
+
+    fn assert_all_errors_have_lines(errors: &[ConfigError]) {
+        assert!(
+            errors.iter().all(|error| error.line.is_some()),
+            "missing line in {errors:?}"
+        );
+    }
 
     #[test]
     fn test_parse_valid_config() {
@@ -521,7 +670,146 @@ url = "https://example.com"
     fn test_parse_invalid_toml() {
         let toml = "invalid toml [[[";
         let result = Config::parse(toml);
-        assert!(result.is_err());
+        let errors = result.unwrap_err();
+        assert_all_errors_have_lines(&errors);
+    }
+
+    #[test]
+    fn semantic_errors_include_exact_field_lines() {
+        let content = r#"[server]
+port = 0
+[database]
+path = ""
+retention_days = 0
+[reminders]
+interval_seconds = 0
+[[monitors]]
+name = ""
+type = "http"
+url = "not-a-url"
+interval_seconds = 0
+timeout_seconds = 0
+retries = 0
+"#;
+
+        let errors = Config::parse(content).unwrap_err();
+        assert_all_errors_have_lines(&errors);
+        assert_error_line(&errors, "Server port", 2);
+        assert_error_line(&errors, "Database path", 4);
+        assert_error_line(&errors, "Retention days", 5);
+        assert_error_line(&errors, "Reminder interval", 7);
+        assert_error_line(&errors, "Monitor name", 9);
+        assert_error_line(&errors, "HTTP URL", 11);
+        assert_error_line(&errors, "Interval must", 12);
+        assert_error_line(&errors, "Timeout must", 13);
+        assert_error_line(&errors, "Retries must", 14);
+    }
+
+    #[test]
+    fn duplicate_monitor_errors_point_to_the_later_entry() {
+        let content = r#"[[monitors]]
+id = "10000000-0000-0000-0000-000000000001"
+name = "Duplicate"
+type = "http"
+url = "https://example.com"
+[[monitors]]
+id = "10000000-0000-0000-0000-000000000001"
+name = "Duplicate"
+type = "http"
+url = "https://example.org"
+"#;
+
+        let errors = Config::parse(content).unwrap_err();
+        assert_all_errors_have_lines(&errors);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert_error_line(&errors, "Duplicate monitor name", 8);
+        assert_error_line(&errors, "Duplicate monitor id", 7);
+    }
+
+    #[test]
+    fn duplicate_maintenance_errors_point_to_the_later_entry() {
+        let content = r#"[[maintenance]]
+id = "10000000-0000-0000-0000-000000000004"
+name = "Deploy"
+monitor_id = "10000000-0000-0000-0000-000000000001"
+start = "2027-01-01T00:00:00Z"
+end = "2027-01-01T01:00:00Z"
+timezone = "UTC"
+[[maintenance]]
+id = "10000000-0000-0000-0000-000000000004"
+name = "Deploy"
+monitor_id = "10000000-0000-0000-0000-000000000001"
+start = "2027-01-02T00:00:00Z"
+end = "2027-01-02T01:00:00Z"
+timezone = "UTC"
+"#;
+
+        let errors = Config::parse(content).unwrap_err();
+        assert_all_errors_have_lines(&errors);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert_error_line(&errors, "Duplicate maintenance window name", 10);
+        assert_error_line(&errors, "Duplicate maintenance window id", 9);
+    }
+
+    #[test]
+    fn notification_errors_include_exact_field_lines() {
+        let content = r#"[[notifications]]
+type = "smtp"
+host = ""
+port = 0
+sender = "invalid"
+recipients = ["also-invalid"]
+username_env = ""
+password_env = ""
+[[notifications]]
+type = "telegram"
+chat_id = "0"
+token_env = ""
+"#;
+
+        let errors = Config::parse(content).unwrap_err();
+        assert_all_errors_have_lines(&errors);
+        assert_error_line(&errors, "SMTP: host", 3);
+        assert_error_line(&errors, "SMTP: port", 4);
+        assert_error_line(&errors, "SMTP: sender", 5);
+        assert_error_line(&errors, "every recipient", 6);
+        assert_error_line(&errors, "credential environment", 7);
+        assert_error_line(&errors, "Telegram: chat_id", 11);
+        assert_error_line(&errors, "Telegram: token_env", 12);
+    }
+
+    #[test]
+    fn maintenance_errors_include_block_and_field_lines() {
+        let content = r#"[[maintenance]]
+name = ""
+start = "2027-01-02T00:00:00Z"
+end = "2027-01-01T00:00:00Z"
+timezone = "Mars/Olympus"
+recurrence = "daily"
+"#;
+
+        let errors = Config::parse(content).unwrap_err();
+        assert_all_errors_have_lines(&errors);
+        assert_error_line(&errors, "must target a monitor or a group", 1);
+        assert_error_line(&errors, "window name cannot be empty", 2);
+        assert_error_line(&errors, "start must be before", 3);
+        assert_error_line(&errors, "timezone", 5);
+    }
+
+    #[test]
+    fn source_lines_handle_unicode_multiline_values_and_crlf() {
+        let content = r#"[[monitors]]
+name = """
+Passerelle 🚨
+"""
+type = "http"
+url = "invalid"
+"#;
+        let content = content.replace('\n', "\r\n");
+
+        let errors = Config::parse(&content).unwrap_err();
+        assert_all_errors_have_lines(&errors);
+        assert_error_line(&errors, "HTTP URL", 6);
     }
 
     #[test]
