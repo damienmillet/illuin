@@ -42,6 +42,14 @@ The versioned English M1 guide has a reproducible static-site build with navigat
 - [REST API and scopes](docs/site/content/api.html) · [MCP](docs/site/content/mcp.html)
 - [Backup and restore](docs/site/content/backup-restore.html) · [CLI reference](docs/site/content/cli.html) · [Security](docs/site/content/security.html)
 
+## Roadmap
+
+The public GitHub milestones track the delivery plan:
+
+- [M0 — MVP](https://github.com/damienmillet/illuin/milestone/1): core HTTP/TCP/ICMP monitoring, TOML and dashboard management, incidents, SQLite WAL, REST API, notifications, static binaries, and CI.
+- [M1 — Adoptable](https://github.com/damienmillet/illuin/milestone/2): additional monitor types and notification channels, public status pages, maintenance, roles, retention, diagnostics, and MCP tools.
+- [M2 — Team](https://github.com/damienmillet/illuin/milestone/3): advanced checks, team authentication, status subscribers, remote agents, and PostgreSQL high availability.
+
 ## Screenshots
 
 Captured from the real application on loopback with synthetic monitors and accounts; no credentials, tokens, or production data are shown.
