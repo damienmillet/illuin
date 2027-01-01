@@ -603,6 +603,10 @@ impl Storage for SqliteStorage {
         self.get_latency_summary_at(monitor_id, period_hours, jiff::Timestamp::now())
             .await
     }
+    async fn is_monitor_public(&self, monitor_id: Uuid) -> anyhow::Result<bool> {
+        Self::is_monitor_public(self, monitor_id).await
+    }
+
     async fn get_status_timeline(
         &self,
         monitor_id: Uuid,

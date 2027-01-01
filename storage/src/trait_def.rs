@@ -190,6 +190,9 @@ pub trait Storage: Send + Sync {
 
     // --- Status pages ---
 
+    /// Return whether a monitor is associated with at least one published page.
+    async fn is_monitor_public(&self, monitor_id: Uuid) -> anyhow::Result<bool>;
+
     /// Build the 90-bucket, 24-hour public timeline ending at the given UTC instant.
     async fn get_status_timeline(
         &self,

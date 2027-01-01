@@ -60,6 +60,20 @@ fn insert_association(conn: &Connection, association: &StatusPageMonitor) -> rus
 }
 
 impl SqliteStorage {
+    pub(super) async fn is_monitor_public(&self, monitor_id: Uuid) -> anyhow::Result<bool> {
+        let result = self
+            .conn
+            .call(move |conn| {
+                Ok(conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM status_page_monitors spm JOIN status_pages sp ON sp.id = spm.status_page_id WHERE spm.monitor_id = ?1 AND sp.public = 1)",
+                    rusqlite::params![monitor_id.to_string()],
+                    |row| row.get(0),
+                )?)
+            })
+            .await?;
+        Ok(result)
+    }
+
     pub(super) async fn create_status_page(
         &self,
         page: &StatusPage,
@@ -273,6 +287,9 @@ mod tests {
             .unwrap();
 
         assert_eq!(storage.list_status_pages().await.unwrap().len(), 2);
+        assert!(storage.is_monitor_public(first.id).await.unwrap());
+        assert!(storage.is_monitor_public(second.id).await.unwrap());
+        assert!(!storage.is_monitor_public(third.id).await.unwrap());
         assert!(
             !storage
                 .get_status_page_by_slug("private")

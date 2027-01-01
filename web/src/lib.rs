@@ -6,6 +6,7 @@ pub mod dashboard;
 pub mod health;
 pub mod mcp;
 pub mod notifications;
+pub mod public_metrics;
 pub mod runtime;
 pub mod status_pages;
 
@@ -45,6 +46,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(api::routes(state.clone()))
         .merge(mcp::routes(state.clone()))
         .merge(auth::routes(state.clone()))
+        .merge(public_metrics::routes(state.clone()))
         .merge(status_pages::public_routes(state.clone()))
         .merge(dashboard)
         .fallback(not_found)
