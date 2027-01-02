@@ -491,6 +491,39 @@ impl Monitor {
                     }
                 }
             }
+            MonitorConfig::Postgres(config) | MonitorConfig::Mysql(config) => {
+                if config.host.trim().is_empty() {
+                    errors.push(FieldError::new("host", "SQL host cannot be empty"));
+                }
+                if config.host.contains("://")
+                    || config.host.contains('@')
+                    || config.host.chars().any(char::is_whitespace)
+                {
+                    errors.push(FieldError::new(
+                        "host",
+                        "SQL host must be a hostname or IP address without a scheme, userinfo, or whitespace",
+                    ));
+                }
+                if config.port == 0 {
+                    errors.push(FieldError::new("port", "SQL port cannot be 0"));
+                }
+                if config.database.trim().is_empty() {
+                    errors.push(FieldError::new("database", "SQL database cannot be empty"));
+                }
+                if config.username.trim().is_empty() {
+                    errors.push(FieldError::new("username", "SQL username cannot be empty"));
+                }
+                if config.password_env.trim().is_empty()
+                    || config.password_env.chars().any(|character| {
+                        character == '=' || character == '\0' || character.is_whitespace()
+                    })
+                {
+                    errors.push(FieldError::new(
+                        "password_env",
+                        "SQL password_env must be a valid environment variable name",
+                    ));
+                }
+            }
             MonitorConfig::Dns {
                 host,
                 record_type,
@@ -581,6 +614,18 @@ impl fmt::Display for DnsRecordType {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SqlMonitorConfig {
+    pub host: String,
+    pub port: u16,
+    pub database: String,
+    pub username: String,
+    pub password_env: String,
+    #[serde(default)]
+    pub tls: bool,
+}
+
 /// Monitor-type-specific configuration.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -631,6 +676,8 @@ pub enum MonitorConfig {
         #[serde(default)]
         server_name: Option<String>,
     },
+    Postgres(SqlMonitorConfig),
+    Mysql(SqlMonitorConfig),
     Dns {
         host: String,
         record_type: DnsRecordType,
@@ -1640,5 +1687,77 @@ mod tests {
             serde_json::to_string(&MonitorType::StartTls).unwrap(),
             "\"starttls\""
         );
+    }
+
+    #[test]
+    fn sql_configs_use_environment_credentials_and_reject_custom_queries() {
+        for monitor_type in ["postgres", "mysql"] {
+            let input = format!(
+                r#"{{"type":"{monitor_type}","host":"localhost","port":5432,"database":"app","username":"monitor","password_env":"ILLUIN_TEST_DB_PASSWORD","tls":true}}"#
+            );
+            let config: MonitorConfig = serde_json::from_str(&input).unwrap();
+            match &config {
+                MonitorConfig::Postgres(config) | MonitorConfig::Mysql(config) => {
+                    assert_eq!(config.host, "localhost");
+                    assert_eq!(config.port, 5432);
+                    assert_eq!(config.database, "app");
+                    assert_eq!(config.username, "monitor");
+                    assert_eq!(config.password_env, "ILLUIN_TEST_DB_PASSWORD");
+                    assert!(config.tls);
+                }
+                _ => panic!("Expected SQL config"),
+            }
+            let serialized = serde_json::to_string(&config).unwrap();
+            assert!(serialized.contains("password_env"));
+            assert!(!serialized.contains("\"password\""));
+            assert!(!serialized.contains("secret-value"));
+
+            let with_query =
+                input.replace("\"tls\":true", "\"tls\":true,\"query\":\"DELETE FROM app\"");
+            assert!(serde_json::from_str::<MonitorConfig>(&with_query).is_err());
+            let with_password =
+                input.replace("\"tls\":true", "\"tls\":true,\"password\":\"secret-value\"");
+            let error = serde_json::from_str::<MonitorConfig>(&with_password).unwrap_err();
+            assert!(!error.to_string().contains("secret-value"));
+        }
+    }
+
+    #[test]
+    fn sql_validation_rejects_invalid_fields_without_reflecting_secrets() {
+        for (monitor_type, config) in [
+            (
+                MonitorType::Postgres,
+                MonitorConfig::Postgres(SqlMonitorConfig {
+                    host: "user:super-secret@example.com".to_string(),
+                    port: 0,
+                    database: String::new(),
+                    username: String::new(),
+                    password_env: String::new(),
+                    tls: false,
+                }),
+            ),
+            (
+                MonitorType::Mysql,
+                MonitorConfig::Mysql(SqlMonitorConfig {
+                    host: "user:super-secret@example.com".to_string(),
+                    port: 0,
+                    database: String::new(),
+                    username: String::new(),
+                    password_env: String::new(),
+                    tls: false,
+                }),
+            ),
+        ] {
+            let errors = Monitor::new("SQL".to_string(), monitor_type, config)
+                .validate()
+                .unwrap_err();
+            for field in ["host", "port", "database", "username", "password_env"] {
+                assert!(
+                    errors.iter().any(|error| error.contains(field)),
+                    "{field}: {errors:?}"
+                );
+            }
+            assert!(!errors.join("; ").contains("super-secret"));
+        }
     }
 }

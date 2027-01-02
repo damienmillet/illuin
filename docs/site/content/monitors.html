@@ -8,6 +8,8 @@
 <tr><td>ICMP</td><td>Host, packet count, loss-tolerance percentage, and optional jitter tolerance in milliseconds. Requires a working system <code>ping</code> and suitable privileges.</td></tr>
 <tr><td>TLS</td><td>Host, port, and warning days. Certificate chain/hostname validation fails checks; expiration can produce a degraded result before expiry.</td></tr>
 <tr><td>STARTTLS</td><td>Host, port, protocol (<code>smtp</code>, <code>imap</code>, <code>pop3</code>, <code>ftp</code>, <code>postgres</code>, or <code>ldap</code>), and optional TLS server name. Negotiates TLS before certificate validation; no application authentication is performed.</td></tr>
+<tr><td>PostgreSQL</td><td>Explicit host, port, database, username, and <code>password_env</code>. Authenticates and runs only <code>SELECT 1</code>; optional required TLS verifies the certificate and hostname.</td></tr>
+<tr><td>MySQL</td><td>Explicit host, port, database, username, and <code>password_env</code>. Authenticates and runs only <code>SELECT 1</code>; optional required TLS verifies the certificate and hostname.</td></tr>
 <tr><td>DNS</td><td>Host, A/AAAA/CNAME/TXT record type, optional expected value, and optional IP:port resolver.</td></tr>
 <tr><td>Push</td><td>Grace period for inbound heartbeats. Missed heartbeats create incidents; each monitor has a dedicated rotatable push token.</td></tr>
 </tbody>
@@ -27,6 +29,34 @@ interval_seconds = 60
 timeout_seconds = 10</code></pre>
 <p><code>server_name</code> is optional and overrides the hostname used for SNI and certificate validation while TCP still connects to <code>host</code>. Certificate chains and hostnames are verified with embedded Mozilla roots; custom CA management and insecure verification bypasses are not exposed. Typical ports are 587 (SMTP), 143 (IMAP), 110 (POP3), 21 (FTP), 5432 (PostgreSQL), and 389 (LDAP).</p>
 <p>This monitor checks negotiation only and does not authenticate to the application. Hosts containing schemes, whitespace, or userinfo are rejected. Errors use safe categories for DNS, connection, negotiation, TLS, and timeout failures without echoing server responses or sensitive input. Successful details include <code>starttls_protocol</code> and DNS/connect/TLS timings.</p>
+<h2 id="sql">PostgreSQL and MySQL health queries</h2>
+<p>SQL monitors authenticate with the configured username and the password read from the environment variable named by <code>password_env</code>. Only that variable name is stored; raw password fields and secret values are not accepted or persisted. Set the variable through the service environment or a secret manager.</p>
+<pre><code>[[monitors]]
+name = "PostgreSQL health"
+type = "postgres"
+host = "postgres.example.com"
+port = 5432
+database = "app"
+username = "illuin_monitor"
+password_env = "ILLUIN_POSTGRES_PASSWORD"
+tls = true
+interval_seconds = 60
+timeout_seconds = 10
+
+[[monitors]]
+name = "MySQL health"
+type = "mysql"
+host = "mysql.example.com"
+port = 3306
+database = "app"
+username = "illuin_monitor"
+password_env = "ILLUIN_MYSQL_PASSWORD"
+tls = true
+interval_seconds = 60
+timeout_seconds = 10</code></pre>
+<p>All connection fields are required. The dashboard pre-fills port <code>5432</code> for PostgreSQL and <code>3306</code> for MySQL. The only health query is fixed to <code>SELECT 1</code>; custom <code>query</code> fields are rejected in TOML and JSON configuration and are not exposed in the dashboard.</p>
+<p><code>tls</code> defaults to <code>false</code>. When true, TLS is required, with certificate-chain and hostname verification against embedded Mozilla roots. PostgreSQL explicitly uses <code>sslmode=require</code>; neither dialect falls back to plaintext, and no insecure-verification bypass or custom-CA option is exposed. Errors distinguish DNS, connection, authentication, TLS, query, and timeout failures through safe messages and existing incident causes without returning raw driver responses, credentials, or connection strings. Success details contain <code>sql_dialect</code> and <code>tls_required</code>.</p>
+<p>JSON backup preserves the SQL host, database, username, TLS flag, and <code>password_env</code> name, never a password value. Restore the referenced environment variables after recovery. MCP redacts SQL usernames and environment-variable names; dashboard edit forms blank both fields and preserve their stored values when submitted blank.</p>
 <h2 id="dashboard">Dashboard management</h2>
 <p>Owners and admins can create, edit, delete, pause, resume, and run monitors from the server-rendered dashboard; viewers remain read-only. Every action has an equivalent documented REST endpoint. The monitor type is fixed during editing. Credential fields and sensitive URLs are never populated on edit: blank fields preserve existing values, explicit clear checkboxes remove basic auth or headers, and push tokens are displayed only once after creation.</p>
 <p>The monitor-status fragment refreshes every 5 seconds through <code>GET /monitors/status</code> with the active search, group, and status filters. The filter form is not replaced. Automatic updates are silent for screen readers; the keyboard-accessible <strong>Refresh statuses</strong> link announces manual results, preserves focus across swaps, and works as a full-page filtered reload without JavaScript.</p>
@@ -41,4 +71,4 @@ Authorization: Bearer &lt;dedicated-push-token&gt;</code></pre>
 <h2 id="latency">Timing details</h2>
 <p>Successful raw checks retain DNS/connect/TLS/TTFB phases when available. Missing phases are omitted rather than reported as zero. Aggregates contribute to total latency but do not invent phase detail. See <a href="status-pages.html">Status pages and latency</a> for charts and supported periods.</p>
 <h2 id="m2">Not yet available</h2>
-<p>Postgres, MySQL, UDP, gRPC, and NTP monitor types remain planned M2 work and are not available as documented monitor types.</p>
+<p>UDP, gRPC, and NTP monitor types remain planned M2 work and are not available as documented monitor types.</p>

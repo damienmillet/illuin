@@ -12,18 +12,21 @@ use axum::{
     Extension,
 };
 use illuin_core::{
-    DnsRecordType, Monitor, MonitorConfig, MonitorState, MonitorType, StartTlsProtocol,
+    DnsRecordType, Monitor, MonitorConfig, MonitorState, MonitorType, SqlMonitorConfig,
+    StartTlsProtocol,
 };
 use serde::Deserialize;
 use std::collections::HashMap;
 use uuid::Uuid;
 
-const SUPPORTED_TYPES: [MonitorType; 7] = [
+const SUPPORTED_TYPES: [MonitorType; 9] = [
     MonitorType::Http,
     MonitorType::Tcp,
     MonitorType::Icmp,
     MonitorType::Tls,
     MonitorType::StartTls,
+    MonitorType::Postgres,
+    MonitorType::Mysql,
     MonitorType::Dns,
     MonitorType::Push,
 ];
@@ -135,6 +138,20 @@ impl FormValues {
                 values.insert("port", "587");
                 values.insert("protocol", "smtp");
                 values.insert("server_name", "");
+            }
+            MonitorType::Postgres | MonitorType::Mysql => {
+                values.insert("host", "");
+                values.insert(
+                    "port",
+                    if monitor_type == MonitorType::Postgres {
+                        "5432"
+                    } else {
+                        "3306"
+                    },
+                );
+                values.insert("database", "");
+                values.insert("username", "");
+                values.insert("password_env", "");
             }
             MonitorType::Dns => {
                 values.insert("host", "");
@@ -250,6 +267,16 @@ impl FormValues {
                 values.insert("protocol", protocol.as_str());
                 values.insert("server_name", server_name.clone().unwrap_or_default());
             }
+            MonitorConfig::Postgres(config) | MonitorConfig::Mysql(config) => {
+                values.insert("host", config.host.clone());
+                values.insert("port", config.port.to_string());
+                values.insert("database", config.database.clone());
+                values.insert("username", "");
+                values.insert("password_env", "");
+                if config.tls {
+                    values.insert("tls", "on");
+                }
+            }
             MonitorConfig::Dns {
                 host,
                 record_type,
@@ -284,7 +311,7 @@ fn url_safe_to_display(value: &str) -> bool {
     })
 }
 
-fn starttls_host_safe_to_display(value: &str) -> bool {
+fn host_safe_to_display(value: &str) -> bool {
     !value.trim().is_empty()
         && !value.contains("://")
         && !value.contains('@')
@@ -403,6 +430,41 @@ fn build_config(
                 protocol,
                 server_name: values.optional("server_name"),
             })
+        }
+        MonitorType::Postgres | MonitorType::Mysql => {
+            let previous = existing.and_then(|monitor| match (&monitor.config, monitor_type) {
+                (MonitorConfig::Postgres(config), MonitorType::Postgres)
+                | (MonitorConfig::Mysql(config), MonitorType::Mysql) => Some(config),
+                _ => None,
+            });
+            let username = values
+                .optional("username")
+                .or_else(|| previous.map(|config| config.username.clone()))
+                .ok_or_else(|| "username is required".to_string())?;
+            let password_env = values
+                .optional("password_env")
+                .or_else(|| previous.map(|config| config.password_env.clone()))
+                .ok_or_else(|| "password_env is required".to_string())?;
+            let config = SqlMonitorConfig {
+                host: values.required("host")?,
+                port: values.parse_or(
+                    "port",
+                    if monitor_type == MonitorType::Postgres {
+                        5432
+                    } else {
+                        3306
+                    },
+                )?,
+                database: values.required("database")?,
+                username,
+                password_env,
+                tls: values.checked("tls"),
+            };
+            if monitor_type == MonitorType::Postgres {
+                Ok(MonitorConfig::Postgres(config))
+            } else {
+                Ok(MonitorConfig::Mysql(config))
+            }
         }
         MonitorType::Dns => {
             let record_type = match values.get("record_type") {
@@ -639,6 +701,30 @@ fn config_fields(monitor_type: MonitorType, values: &FormValues, is_edit: bool) 
                 "text"
             )
         ),
+        MonitorType::Postgres | MonitorType::Mysql => format!(
+            "<h2>{}</h2>{}{}{}{}{}{}",
+            if monitor_type == MonitorType::Postgres {
+                "PostgreSQL"
+            } else {
+                "MySQL"
+            },
+            input("Host", "host", values.get("host"), "text"),
+            input("Port", "port", values.get("port"), "number"),
+            input("Database", "database", values.get("database"), "text"),
+            input(
+                "Username (blank preserves on edit)",
+                "username",
+                values.get("username"),
+                "text"
+            ),
+            input(
+                "Password environment variable (blank preserves on edit)",
+                "password_env",
+                values.get("password_env"),
+                "text"
+            ),
+            checkbox("Require verified TLS", "tls", values.checked("tls"))
+        ),
         MonitorType::Dns => format!(
             "<h2>DNS</h2>{}{}{}{}",
             input("Host", "host", values.get("host"), "text"),
@@ -704,10 +790,17 @@ fn render_form(
     }
     if monitor_type == MonitorType::StartTls {
         for field in ["host", "server_name"] {
-            if !starttls_host_safe_to_display(safe_values.get(field)) {
+            if !host_safe_to_display(safe_values.get(field)) {
                 safe_values.insert(field, "");
             }
         }
+    }
+    if matches!(monitor_type, MonitorType::Postgres | MonitorType::Mysql) {
+        if !host_safe_to_display(safe_values.get("host")) {
+            safe_values.insert("host", "");
+        }
+        safe_values.insert("username", "");
+        safe_values.insert("password_env", "");
     }
     let content = format!(
         "{}{}<form method=\"post\" action=\"{}\"><input type=\"hidden\" name=\"type\" value=\"{}\">{}{}{}{}{}{}{}{}<div class=\"actions\"><button type=\"submit\">{}</button><a href=\"/\">Cancel</a></div></form>",
@@ -1135,6 +1228,23 @@ mod tests {
                     ("server_name", "localhost"),
                 ]);
             }
+            "postgres" | "mysql" => {
+                fields.extend([
+                    ("host", "127.0.0.1"),
+                    (
+                        "port",
+                        if monitor_type == "postgres" {
+                            "5432"
+                        } else {
+                            "3306"
+                        },
+                    ),
+                    ("database", "app"),
+                    ("username", "sql-user-secret"),
+                    ("password_env", "ILLUIN_TEST_SQL_PASSWORD"),
+                    ("tls", "on"),
+                ]);
+            }
             "dns" => {
                 fields.extend([
                     ("host", "example.com"),
@@ -1174,7 +1284,9 @@ mod tests {
     #[tokio::test]
     async fn all_supported_types_can_be_created() {
         let (state, storage) = test_state().await;
-        for monitor_type in ["http", "tcp", "icmp", "tls", "starttls", "dns", "push"] {
+        for monitor_type in [
+            "http", "tcp", "icmp", "tls", "starttls", "postgres", "mysql", "dns", "push",
+        ] {
             let response = send(
                 &state,
                 request(
@@ -1195,7 +1307,7 @@ mod tests {
         }
 
         let monitors = storage.list_monitors().await.unwrap();
-        assert_eq!(monitors.len(), 7);
+        assert_eq!(monitors.len(), 9);
         for monitor_type in SUPPORTED_TYPES {
             assert!(monitors
                 .iter()
@@ -1232,6 +1344,91 @@ mod tests {
         assert!(!body.contains("user%3A"));
         assert!(body.contains("name=\"host\" value=\"\""));
         assert!(storage.list_monitors().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn sql_edits_preserve_credentials_without_displaying_them() {
+        let (state, storage) = test_state().await;
+        let admin = create_session(&storage, "admin", UserRole::Admin, "admin-token").await;
+        for monitor_type in ["postgres", "mysql"] {
+            let name = format!("{monitor_type} monitor");
+            let response = send(
+                &state,
+                request(
+                    Method::POST,
+                    "/monitors",
+                    create_body(monitor_type, &name),
+                    Some(&admin),
+                ),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            let monitor = storage
+                .list_monitors()
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|monitor| monitor.name == name)
+                .unwrap();
+            let id = monitor.id;
+
+            let response = send(
+                &state,
+                request(
+                    Method::GET,
+                    &format!("/monitors/{id}/edit"),
+                    String::new(),
+                    Some(&admin),
+                ),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = response_body(response).await;
+            assert!(!body.contains("sql-user-secret"));
+            assert!(!body.contains("ILLUIN_TEST_SQL_PASSWORD"));
+
+            let update = form(&[
+                ("type", monitor_type),
+                ("name", &format!("Updated {monitor_type}")),
+                ("interval_seconds", "60"),
+                ("timeout_seconds", "30"),
+                ("retries", "3"),
+                ("enabled", "on"),
+                ("host", "127.0.0.1"),
+                (
+                    "port",
+                    if monitor_type == "postgres" {
+                        "5432"
+                    } else {
+                        "3306"
+                    },
+                ),
+                ("database", "app"),
+                ("username", ""),
+                ("password_env", ""),
+                ("tls", "on"),
+            ]);
+            let response = send(
+                &state,
+                request(
+                    Method::POST,
+                    &format!("/monitors/{id}/edit"),
+                    update,
+                    Some(&admin),
+                ),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            let updated = storage.get_monitor(id).await.unwrap().unwrap();
+            match updated.config {
+                MonitorConfig::Postgres(config) | MonitorConfig::Mysql(config) => {
+                    assert_eq!(config.username, "sql-user-secret");
+                    assert_eq!(config.password_env, "ILLUIN_TEST_SQL_PASSWORD");
+                    assert!(config.tls);
+                }
+                _ => unreachable!(),
+            }
+        }
     }
 
     #[tokio::test]

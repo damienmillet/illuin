@@ -1,5 +1,5 @@
 <h1>JSON backup and restore</h1>
-<p>The versioned JSON format ports supported non-secret SQLite state. It is not a byte-for-byte database copy and does not port credentials or sessions.</p>
+<p>The versioned JSON format ports supported non-secret SQLite state. It is not a byte-for-byte database copy and does not port secret values or sessions.</p>
 <h2 id="commands">Export and restore</h2>
 <pre><code>illuin backup export --config /etc/illuin/illuin.toml \
   --database /var/lib/illuin/illuin.db --output /safe/illuin-backup.json
@@ -15,9 +15,10 @@ illuin backup restore --config /etc/illuin/illuin.toml \
   <li>Users, sessions, password hashes, API tokens, push tokens, notification credentials, and notification-delivery history are excluded.</li>
   <li>Raw check errors, check-detail extras, and incident messages are omitted because they can contain secrets.</li>
   <li>HTTP basic auth and all headers are omitted. URLs lose userinfo, query strings, and fragments; credential-bearing restore URLs are rejected.</li>
+  <li>PostgreSQL/MySQL host, database, username, TLS flag, and <code>password_env</code> variable name are preserved. Password values are never stored or exported; restore the referenced environment variables.</li>
   <li>TOML is not rewritten. Notification-channel definitions and their secrets must be copied or reconfigured separately.</li>
 </ul>
-<p>Restored monitor configuration remains valid, but required credentials and headers must be supplied again. Push tokens and scoped API tokens must be rotated or recreated.</p>
+<p>Restored monitor configuration remains valid, but required HTTP credentials and headers must be supplied again, and SQL <code>password_env</code> variables must be present in the service environment. Push tokens and scoped API tokens must be rotated or recreated.</p>
 <h2 id="recovery">Recovery procedure</h2>
 <ol>
   <li>Stop the service and preserve a separate SQLite file copy for full operational disaster recovery.</li>
@@ -26,4 +27,4 @@ illuin backup restore --config /etc/illuin/illuin.toml \
   <li>Rotate push tokens, create scoped API tokens, restart, and run <a href="cli.html">doctor and check</a>.</li>
   <li>Export the restored database again and compare JSON documents to verify supported IDs, timestamps, associations, checks, aggregates, and settings.</li>
 </ol>
-<p>Treat backup files as sensitive operational data even though credentials are excluded: hostnames, topology, names, and history can still be confidential. Cloud uploads, scheduled backups, non-empty overwrites, and Uptime Kuma import are outside this feature.</p>
+<p>Treat backup files as sensitive operational data even though secret values are excluded: hostnames, SQL usernames and environment-variable names, topology, monitor names, and history can still be confidential. Cloud uploads, scheduled backups, non-empty overwrites, and Uptime Kuma import are outside this feature.</p>

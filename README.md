@@ -23,6 +23,7 @@ Self-hosted uptime monitor and status pages in Rust. A single static binary, zer
 - **DNS monitoring** — A, AAAA, CNAME, and TXT resolution with expected-value assertions
 - **TLS certificate monitoring** — chain/hostname validation and configurable expiration alerts
 - **STARTTLS monitoring** — SMTP, IMAP, POP3, FTP, PostgreSQL, and LDAP negotiation with certificate validation
+- **PostgreSQL/MySQL monitoring** — authenticated `SELECT 1` health queries with optional verified TLS
 - **SQLite embedded** — WAL mode, zero configuration
 - **REST API** — everything controllable via API
 - **MCP server** — scoped monitoring tools for AI agents over Streamable HTTP
@@ -438,6 +439,42 @@ timeout_seconds = 10
 
 These monitors test negotiation only and do not authenticate to the application. Hosts containing URL schemes, whitespace, or userinfo are rejected, and validation errors do not reflect sensitive input. DNS, connection, protocol negotiation, TLS handshake, and timeout failures have distinct safe errors; raw server responses are not returned or logged. Successful check details include `starttls_protocol` and DNS/connect/TLS timings. The existing retry, incident, notification, REST, MCP, dashboard, SQLite, and JSON backup behavior applies unchanged.
 
+## PostgreSQL and MySQL Monitors
+
+PostgreSQL and MySQL monitors authenticate to the configured database and execute only the fixed read-only health query `SELECT 1`. Custom SQL is intentionally unsupported: a `query` field is rejected in TOML and JSON configuration and is not exposed by the dashboard, so these monitors cannot be configured to mutate data.
+
+```toml
+[[monitors]]
+name = "PostgreSQL Health"
+type = "postgres"
+host = "postgres.example.com"
+port = 5432
+database = "app"
+username = "illuin_monitor"
+password_env = "ILLUIN_POSTGRES_PASSWORD"
+tls = true
+interval_seconds = 60
+timeout_seconds = 10
+
+[[monitors]]
+name = "MySQL Health"
+type = "mysql"
+host = "mysql.example.com"
+port = 3306
+database = "app"
+username = "illuin_monitor"
+password_env = "ILLUIN_MYSQL_PASSWORD"
+tls = true
+interval_seconds = 60
+timeout_seconds = 10
+```
+
+Set each referenced environment variable in the service environment through a secret manager. Illuin reads the password when running the check; configuration stores only the `password_env` variable name, never the password value, and no raw `password` field is accepted. `host`, `port`, `database`, `username`, and `password_env` are required. The dashboard pre-fills the typical ports `5432` and `3306`; TOML configuration remains explicit.
+
+`tls` defaults to `false`. When enabled, TLS is required and certificate chains and hostnames are verified using embedded Mozilla roots; Illuin never falls back to plaintext and exposes no insecure-verification bypass or custom-CA setting. DNS, connection, authentication, TLS, query, and timeout failures have distinct safe messages and existing incident causes without raw driver responses, credentials, or connection strings. Successful details include `sql_dialect` and `tls_required`.
+
+Both types integrate with checker dispatch, retries, incidents, notifications, REST, MCP, dashboard forms, SQLite, and JSON backup. Backup preserves the SQL configuration, including `username` and the `password_env` name, but never a password value; restore the referenced environment variables after recovery. MCP redacts SQL usernames, environment-variable names, and matching values. Dashboard edit forms leave both credential fields blank, and blank submissions preserve the stored values.
+
 ## DNS Monitors
 
 DNS monitors resolve `A`, `AAAA`, `CNAME`, and `TXT` records through the system resolver or an optional custom resolver. Set `record_type` to one of those four values and `host` to the name to query. `timeout_seconds` and `retries` use the same check and incident lifecycle as the other active monitor types.
@@ -715,7 +752,7 @@ Write tools available with `ILLUIN_MCP_WRITE_TOKEN`:
 - `resume_monitor`
 - `run_check`
 
-MCP responses redact basic-auth credentials, custom headers, URL credentials, and matching secret values. Manual checks executed through MCP or REST outside maintenance use the same runtime and persist their results before responding. During maintenance, REST returns `409` and MCP returns a tool error without executing or persisting a check.
+MCP responses redact basic-auth credentials, custom headers, URL credentials, SQL usernames and `password_env` names, and matching secret values. Manual checks executed through MCP or REST outside maintenance use the same runtime and persist their results before responding. During maintenance, REST returns `409` and MCP returns a tool error without executing or persisting a check.
 
 ### OAuth2/OIDC
 
@@ -763,9 +800,9 @@ illuin backup restore --config /etc/illuin/illuin.toml \
 
 Format version `1` contains `settings`, `monitors`, `maintenance_windows`, `maintenance_states`, `status_pages`, `incidents`, `checks`, and `aggregates`. Monitor IDs, check IDs, incident/page/window IDs, timestamps, states, groups, tags, page associations and display order, maintenance settings, check timings, and hourly aggregates are preserved. Monitor intervals, timeouts, retries, enabled state, and other non-secret monitor settings are included. The `settings` object carries non-secret runtime values for retention days, reminder interval, server host, and server port; restored values are stored in `app_settings` and applied at startup, while explicit CLI flags and environment variables retain priority. Groups are represented by the existing monitor/maintenance group fields; there is no separate group table.
 
-The format deliberately excludes users, sessions, password hashes, API tokens, push tokens, notification credentials, and notification-delivery history. Raw check errors, `CheckDetails.extra`, and incident messages are also omitted because they can contain URLs or credentials. HTTP basic-auth fields and all headers are omitted. HTTP URLs are exported without userinfo, query strings, or fragments; restore rejects credential-bearing URLs rather than silently accepting them. Consequently, this is a portable non-secret backup, not a byte-for-byte SQLite copy or a secret/session portability mechanism.
+The format deliberately excludes users, sessions, password hashes, API tokens, push tokens, notification credentials, and notification-delivery history. Raw check errors, `CheckDetails.extra`, and incident messages are also omitted because they can contain URLs or credentials. HTTP basic-auth fields and all headers are omitted. HTTP URLs are exported without userinfo, query strings, or fragments; restore rejects credential-bearing URLs rather than silently accepting them. PostgreSQL/MySQL configuration retains the host, database, username, TLS flag, and `password_env` variable name, but never a password value. Consequently, this is a portable non-secret backup, not a byte-for-byte SQLite copy or a secret/session portability mechanism.
 
-The TOML file is not rewritten. Database paths, admin tokens, and notification-channel definitions are not portable; notification channels and their credentials must be copied or reconfigured separately. Non-secret runtime settings present in the TOML are included in `settings` when they are not already stored in `app_settings`. After restoring, reconfigure required HTTP credentials/headers and notification secrets, create the first owner with `illuin user add`, rotate push tokens and create new scoped API tokens as needed, then restart and run `illuin doctor` and `illuin check`. A restored database has no users and therefore starts in setup mode until an owner is created; do not expose it publicly before completing this step.
+The TOML file is not rewritten. Database paths, admin tokens, and notification-channel definitions are not portable; notification channels and their credentials must be copied or reconfigured separately. Non-secret runtime settings present in the TOML are included in `settings` when they are not already stored in `app_settings`. After restoring, reconfigure required HTTP credentials/headers and notification secrets, restore the environment variables referenced by SQL `password_env` names, create the first owner with `illuin user add`, rotate push tokens and create new scoped API tokens as needed, then restart and run `illuin doctor` and `illuin check`. A restored database has no users and therefore starts in setup mode until an owner is created; do not expose it publicly before completing this step.
 
 For operational disaster recovery, also keep a stopped-service SQLite file copy. For a portable verification round trip, export the restored database again and compare the two JSON documents; supported IDs, timestamps, associations, checks, and aggregates should match. Automatic cloud uploads, scheduled backups, non-empty-target overwrites, and Uptime Kuma import are out of scope.
 
