@@ -118,6 +118,7 @@ impl MonitorEntry {
             MonitorConfig::Tcp { .. } => MonitorType::Tcp,
             MonitorConfig::Icmp { .. } => MonitorType::Icmp,
             MonitorConfig::Tls { .. } => MonitorType::Tls,
+            MonitorConfig::StartTls { .. } => MonitorType::StartTls,
             MonitorConfig::Dns { .. } => MonitorType::Dns,
             MonitorConfig::Push { .. } => MonitorType::Push,
         };
@@ -980,6 +981,42 @@ timeout_seconds = 10
             }
             _ => panic!("Expected Tls config"),
         }
+    }
+
+    #[test]
+    fn test_parse_starttls_monitor() {
+        let content = r#"[[monitors]]
+name = "Submission service"
+type = "starttls"
+host = "127.0.0.1"
+port = 587
+protocol = "smtp"
+server_name = "localhost"
+interval_seconds = 60
+timeout_seconds = 5
+"#;
+        let config = Config::parse(content).expect("STARTTLS config should parse");
+        let monitor = config.monitors[0].to_monitor();
+        assert_eq!(monitor.monitor_type, MonitorType::StartTls);
+        match monitor.config {
+            MonitorConfig::StartTls {
+                host,
+                port,
+                protocol,
+                server_name,
+            } => {
+                assert_eq!(host, "127.0.0.1");
+                assert_eq!(port, 587);
+                assert_eq!(protocol, crate::StartTlsProtocol::Smtp);
+                assert_eq!(server_name.as_deref(), Some("localhost"));
+            }
+            _ => panic!("Expected StartTls config"),
+        }
+
+        let errors = Config::parse(&content.replace("port = 587", "port = 0")).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|error| { error.line == Some(5) && error.message.contains("STARTTLS port") }));
     }
 
     #[test]

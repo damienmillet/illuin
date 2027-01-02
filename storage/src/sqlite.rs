@@ -962,6 +962,7 @@ fn row_to_monitor(row: &rusqlite::Row) -> rusqlite::Result<Monitor> {
         "push" => MonitorType::Push,
         "dns" => MonitorType::Dns,
         "tls" => MonitorType::Tls,
+        "starttls" => MonitorType::StartTls,
         _ => MonitorType::Http,
     };
 

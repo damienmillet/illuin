@@ -4,8 +4,8 @@ use crate::sqlite::{parse_stored_timestamp, serde_err, SqliteStorage};
 use anyhow::{anyhow, ensure, Context};
 use illuin_core::{
     CheckDetails, Config, HourlyAggregate, IncidentCause, MaintenanceRecurrence, MaintenanceState,
-    MaintenanceWindow, Monitor, MonitorConfig, MonitorState, MonitorType, StatusPage,
-    StatusPageMonitor,
+    MaintenanceWindow, Monitor, MonitorConfig, MonitorState, MonitorType, StartTlsProtocol,
+    StatusPage, StatusPageMonitor,
 };
 use rusqlite::Connection;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -142,6 +142,13 @@ pub enum BackupMonitorConfig {
         host: String,
         port: u16,
         warning_days: u32,
+    },
+    #[serde(rename = "starttls")]
+    StartTls {
+        host: String,
+        port: u16,
+        protocol: StartTlsProtocol,
+        server_name: Option<String>,
     },
     Dns {
         host: String,
@@ -436,6 +443,7 @@ impl BackupMonitor {
                 | (MonitorType::Tcp, BackupMonitorConfig::Tcp { .. })
                 | (MonitorType::Icmp, BackupMonitorConfig::Icmp { .. })
                 | (MonitorType::Tls, BackupMonitorConfig::Tls { .. })
+                | (MonitorType::StartTls, BackupMonitorConfig::StartTls { .. })
                 | (MonitorType::Dns, BackupMonitorConfig::Dns { .. })
                 | (MonitorType::Push, BackupMonitorConfig::Push { .. })
         );
@@ -516,6 +524,17 @@ impl BackupMonitorConfig {
                 port: *port,
                 warning_days: *warning_days,
             },
+            MonitorConfig::StartTls {
+                host,
+                port,
+                protocol,
+                server_name,
+            } => Self::StartTls {
+                host: host.clone(),
+                port: *port,
+                protocol: *protocol,
+                server_name: server_name.clone(),
+            },
             MonitorConfig::Dns {
                 host,
                 record_type,
@@ -585,6 +604,17 @@ impl BackupMonitorConfig {
                 host: host.clone(),
                 port: *port,
                 warning_days: *warning_days,
+            },
+            Self::StartTls {
+                host,
+                port,
+                protocol,
+                server_name,
+            } => MonitorConfig::StartTls {
+                host: host.clone(),
+                port: *port,
+                protocol: *protocol,
+                server_name: server_name.clone(),
             },
             Self::Dns {
                 host,
@@ -1525,6 +1555,72 @@ mod tests {
             } => assert_eq!(*jitter_tolerance_ms, Some(25)),
             _ => panic!("expected ICMP monitor"),
         }
+    }
+
+    #[tokio::test]
+    async fn starttls_backup_round_trip_preserves_protocol_and_server_name() {
+        let current = Backup {
+            format_version: BACKUP_FORMAT_VERSION,
+            settings: BackupSettings::default(),
+            monitors: vec![BackupMonitor {
+                id: id(MONITOR_ID),
+                name: "Submission".to_string(),
+                monitor_type: MonitorType::StartTls,
+                config: BackupMonitorConfig::StartTls {
+                    host: "127.0.0.1".to_string(),
+                    port: 587,
+                    protocol: StartTlsProtocol::Smtp,
+                    server_name: Some("localhost".to_string()),
+                },
+                interval_seconds: 60,
+                timeout_seconds: 10,
+                retries: 2,
+                enabled: true,
+                state: MonitorState::Up,
+                group: None,
+                tags: Vec::new(),
+                created_at: timestamp("2024-01-01T00:00:00Z"),
+                updated_at: timestamp("2024-01-01T00:00:00Z"),
+            }],
+            maintenance_windows: Vec::new(),
+            maintenance_states: Vec::new(),
+            status_pages: Vec::new(),
+            incidents: Vec::new(),
+            checks: Vec::new(),
+            aggregates: Vec::new(),
+        };
+
+        let json = current.to_json().unwrap();
+        assert!(json.contains("\"type\": \"starttls\""));
+        let decoded = Backup::from_json(&json).unwrap();
+        assert_eq!(decoded, current);
+        let restored = SqliteStorage::new_in_memory().await.unwrap();
+        restored.migrate().await.unwrap();
+        restored.restore_backup(decoded).await.unwrap();
+
+        let monitors = restored.list_monitors().await.unwrap();
+        assert_eq!(monitors.len(), 1);
+        assert_eq!(monitors[0].monitor_type, MonitorType::StartTls);
+        match &monitors[0].config {
+            MonitorConfig::StartTls {
+                host,
+                port,
+                protocol,
+                server_name,
+            } => {
+                assert_eq!(host, "127.0.0.1");
+                assert_eq!(*port, 587);
+                assert_eq!(*protocol, StartTlsProtocol::Smtp);
+                assert_eq!(server_name.as_deref(), Some("localhost"));
+            }
+            _ => panic!("expected STARTTLS monitor"),
+        }
+
+        let exported = restored.export_backup().await.unwrap();
+        assert!(matches!(
+            exported.monitors[0].config,
+            BackupMonitorConfig::StartTls { .. }
+        ));
     }
 
     #[test]

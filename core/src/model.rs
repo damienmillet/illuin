@@ -20,7 +20,8 @@ pub enum MonitorType {
     Push,
     Dns,
     Tls,
-    // M2 types (reserved for future use)
+    // M2 types
+    #[serde(rename = "starttls")]
     StartTls,
     Postgres,
     Mysql,
@@ -45,6 +46,58 @@ impl fmt::Display for MonitorType {
             MonitorType::Grpc => write!(f, "grpc"),
             MonitorType::Ntp => write!(f, "ntp"),
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum StartTlsProtocol {
+    Smtp,
+    Imap,
+    Pop3,
+    Ftp,
+    Postgres,
+    Ldap,
+}
+
+impl StartTlsProtocol {
+    pub const ALL: [Self; 6] = [
+        Self::Smtp,
+        Self::Imap,
+        Self::Pop3,
+        Self::Ftp,
+        Self::Postgres,
+        Self::Ldap,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Smtp => "smtp",
+            Self::Imap => "imap",
+            Self::Pop3 => "pop3",
+            Self::Ftp => "ftp",
+            Self::Postgres => "postgres",
+            Self::Ldap => "ldap",
+        }
+    }
+}
+
+impl fmt::Display for StartTlsProtocol {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for StartTlsProtocol {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|protocol| protocol.as_str() == value)
+            .ok_or_else(|| {
+                format!("invalid STARTTLS protocol '{value}'; expected smtp, imap, pop3, ftp, postgres, or ldap")
+            })
     }
 }
 
@@ -404,6 +457,40 @@ impl Monitor {
                     errors.push(FieldError::new("port", "TLS port cannot be 0"));
                 }
             }
+            MonitorConfig::StartTls {
+                host,
+                port,
+                server_name,
+                ..
+            } => {
+                if host.trim().is_empty() {
+                    errors.push(FieldError::new("host", "STARTTLS host cannot be empty"));
+                }
+                if host.contains("://")
+                    || host.contains('@')
+                    || host.chars().any(char::is_whitespace)
+                {
+                    errors.push(FieldError::new(
+                        "host",
+                        "STARTTLS host must be a hostname or IP address without a scheme, userinfo, or whitespace",
+                    ));
+                }
+                if *port == 0 {
+                    errors.push(FieldError::new("port", "STARTTLS port cannot be 0"));
+                }
+                if let Some(server_name) = server_name {
+                    if server_name.trim().is_empty()
+                        || server_name.contains("://")
+                        || server_name.contains('@')
+                        || server_name.chars().any(char::is_whitespace)
+                    {
+                        errors.push(FieldError::new(
+                            "server_name",
+                            "STARTTLS server name must be a hostname or IP address without a scheme, userinfo, or whitespace",
+                        ));
+                    }
+                }
+            }
             MonitorConfig::Dns {
                 host,
                 record_type,
@@ -535,6 +622,14 @@ pub enum MonitorConfig {
         port: u16,
         #[serde(default = "default_tls_warning_days")]
         warning_days: u32,
+    },
+    #[serde(rename = "starttls")]
+    StartTls {
+        host: String,
+        port: u16,
+        protocol: StartTlsProtocol,
+        #[serde(default)]
+        server_name: Option<String>,
     },
     Dns {
         host: String,
@@ -1478,5 +1573,72 @@ mod tests {
         let errors = monitor.validate().unwrap_err();
         assert!(errors.iter().any(|error| error.contains("scheme")));
         assert!(errors.iter().any(|error| error.contains("port")));
+    }
+
+    #[test]
+    fn starttls_config_serde_and_validation() {
+        let config: MonitorConfig = serde_json::from_str(
+            r#"{"type":"starttls","host":"localhost","port":587,"protocol":"smtp"}"#,
+        )
+        .unwrap();
+        match &config {
+            MonitorConfig::StartTls {
+                host,
+                port,
+                protocol,
+                server_name,
+            } => {
+                assert_eq!(host, "localhost");
+                assert_eq!(*port, 587);
+                assert_eq!(*protocol, StartTlsProtocol::Smtp);
+                assert_eq!(*server_name, None);
+            }
+            _ => panic!("Expected StartTls config"),
+        }
+
+        let monitor = Monitor::new("SMTP".to_string(), MonitorType::StartTls, config);
+        assert!(monitor.validate().is_ok());
+
+        let invalid = Monitor::new(
+            "Invalid".to_string(),
+            MonitorType::StartTls,
+            MonitorConfig::StartTls {
+                host: "user:super-secret@example.com".to_string(),
+                port: 0,
+                protocol: StartTlsProtocol::Smtp,
+                server_name: Some("https://localhost".to_string()),
+            },
+        );
+        let errors = invalid.validate().unwrap_err();
+        assert!(errors.iter().any(|error| error.contains("host")));
+        assert!(errors.iter().any(|error| error.contains("port")));
+        assert!(errors.iter().any(|error| error.contains("server name")));
+        assert!(!errors.join("; ").contains("super-secret"));
+    }
+
+    #[test]
+    fn starttls_protocols_have_stable_public_names() {
+        for (protocol, name) in [
+            (StartTlsProtocol::Smtp, "smtp"),
+            (StartTlsProtocol::Imap, "imap"),
+            (StartTlsProtocol::Pop3, "pop3"),
+            (StartTlsProtocol::Ftp, "ftp"),
+            (StartTlsProtocol::Postgres, "postgres"),
+            (StartTlsProtocol::Ldap, "ldap"),
+        ] {
+            assert_eq!(protocol.as_str(), name);
+            assert_eq!(protocol.to_string(), name);
+            assert_eq!(name.parse::<StartTlsProtocol>().unwrap(), protocol);
+            assert_eq!(
+                serde_json::to_string(&protocol).unwrap(),
+                format!("\"{name}\"")
+            );
+        }
+        assert!("invalid".parse::<StartTlsProtocol>().is_err());
+        assert_eq!(MonitorType::StartTls.to_string(), "starttls");
+        assert_eq!(
+            serde_json::to_string(&MonitorType::StartTls).unwrap(),
+            "\"starttls\""
+        );
     }
 }

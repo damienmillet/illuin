@@ -3,6 +3,7 @@
 pub mod dns;
 pub mod http;
 pub mod icmp;
+pub mod starttls;
 pub mod tcp;
 pub mod tls;
 
@@ -38,6 +39,7 @@ pub fn create_checker(monitor: &Monitor) -> Box<dyn Checker> {
         illuin_core::MonitorConfig::Tcp { .. } => Box::new(tcp::TcpChecker::new()),
         illuin_core::MonitorConfig::Icmp { .. } => Box::new(icmp::IcmpChecker::new()),
         illuin_core::MonitorConfig::Tls { .. } => Box::new(tls::TlsChecker::new()),
+        illuin_core::MonitorConfig::StartTls { .. } => Box::new(starttls::StartTlsChecker::new()),
         illuin_core::MonitorConfig::Dns { .. } => Box::new(dns::DnsChecker::new()),
         illuin_core::MonitorConfig::Push { .. } => Box::new(UnavailableChecker),
     }

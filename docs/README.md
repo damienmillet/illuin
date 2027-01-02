@@ -1,6 +1,6 @@
 # Illuin documentation site
 
-This directory contains the versioned English M1 user guide and its reproducible static-site generator. The generator is a development/CI tool only; Illuin runtime assets remain embedded in the application binary.
+This directory contains the versioned English M2 user guide and its reproducible static-site generator. The generator is a development/CI tool only; Illuin runtime assets remain embedded in the application binary.
 
 ## Requirements
 

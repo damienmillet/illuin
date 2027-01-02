@@ -309,6 +309,7 @@ async fn create_monitor(
         illuin_core::MonitorConfig::Tcp { .. } => illuin_core::MonitorType::Tcp,
         illuin_core::MonitorConfig::Icmp { .. } => illuin_core::MonitorType::Icmp,
         illuin_core::MonitorConfig::Tls { .. } => illuin_core::MonitorType::Tls,
+        illuin_core::MonitorConfig::StartTls { .. } => illuin_core::MonitorType::StartTls,
         illuin_core::MonitorConfig::Dns { .. } => illuin_core::MonitorType::Dns,
         illuin_core::MonitorConfig::Push { .. } => illuin_core::MonitorType::Push,
     };
@@ -1469,6 +1470,71 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
         let updated = read_json(response).await;
         assert_eq!(updated["config"]["warning_days"], 14);
+
+        let response = send(&app, admin_request("DELETE", &monitor_uri, None)).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn starttls_monitor_rest_crud_preserves_type_and_redacts_invalid_hosts() {
+        let (app, _) = test_app().await;
+        let response = send(
+            &app,
+            admin_request(
+                "POST",
+                "/api/monitors",
+                Some(
+                    r#"{"name":"Submission","type":"starttls","host":"127.0.0.1","port":587,"protocol":"smtp","server_name":"localhost","interval_seconds":60,"timeout_seconds":10,"retries":1}"#
+                        .to_string(),
+                ),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let mut created = read_json(response).await;
+        assert_eq!(created["monitor_type"], "starttls");
+        assert_eq!(created["config"]["type"], "starttls");
+        assert_eq!(created["config"]["protocol"], "smtp");
+        assert_eq!(created["config"]["server_name"], "localhost");
+        let id = created["id"].as_str().unwrap().to_string();
+        let monitor_uri = format!("/api/monitors/{id}");
+
+        let response = send(&app, admin_request("GET", &monitor_uri, None)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let stored = read_json(response).await;
+        assert_eq!(stored["monitor_type"], "starttls");
+        assert_eq!(stored["config"]["type"], "starttls");
+
+        created["config"]["port"] = Value::from(389);
+        created["config"]["protocol"] = Value::String("ldap".to_string());
+        let response = send(
+            &app,
+            admin_request("PUT", &monitor_uri, Some(created.to_string())),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let updated = read_json(response).await;
+        assert_eq!(updated["monitor_type"], "starttls");
+        assert_eq!(updated["config"]["port"], 389);
+        assert_eq!(updated["config"]["protocol"], "ldap");
+
+        let response = send(
+            &app,
+            admin_request(
+                "POST",
+                "/api/monitors",
+                Some(
+                    r#"{"name":"Invalid","type":"starttls","host":"user:super-secret@example.com","port":587,"protocol":"smtp"}"#
+                        .to_string(),
+                ),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = to_bytes(response.into_body(), 1024).await.unwrap();
+        let body = String::from_utf8_lossy(&body);
+        assert!(!body.contains("super-secret"));
+        assert!(!body.contains("user:"));
 
         let response = send(&app, admin_request("DELETE", &monitor_uri, None)).await;
         assert_eq!(response.status(), StatusCode::NO_CONTENT);

@@ -252,6 +252,7 @@ fn monitor_type_name(monitor_type: MonitorType) -> Cow<'static, str> {
         MonitorType::Tcp => text("dashboard.type.tcp"),
         MonitorType::Icmp => text("dashboard.type.icmp"),
         MonitorType::Tls => text("dashboard.type.tls"),
+        MonitorType::StartTls => text("dashboard.type.starttls"),
         MonitorType::Dns => text("dashboard.type.dns"),
         MonitorType::Push => text("dashboard.type.push"),
         _ => Cow::Owned(format!("{monitor_type:?}")),
