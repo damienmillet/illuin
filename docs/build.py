@@ -21,7 +21,7 @@ def load_json(path: Path):
 
 def navigation():
     version = load_json(SITE / "version.json")
-    if version != {"documentation_format": 1, "milestone": "M1", "language": "en"}:
+    if version != {"documentation_format": 1, "milestone": "M2", "language": "en"}:
         raise ValueError("Unsupported documentation version metadata")
     items = load_json(SITE / "nav.json")
     if not isinstance(items, list) or not items:

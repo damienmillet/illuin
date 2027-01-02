@@ -309,6 +309,7 @@ fn monitor_hosts(config: Option<&Config>) -> (Vec<String>, bool) {
                 }
                 MonitorConfig::Tcp { host, .. }
                 | MonitorConfig::Tls { host, .. }
+                | MonitorConfig::StartTls { host, .. }
                 | MonitorConfig::Dns { host, .. } => hosts.push(host.clone()),
                 MonitorConfig::Icmp { host, .. } => {
                     hosts.push(host.clone());
@@ -672,6 +673,23 @@ mod tests {
         assert!(!redacted.contains("pass"), "{redacted}");
         assert!(!redacted.contains("user"), "{redacted}");
         assert!(redacted.contains("[redacted]@host/db"), "{redacted}");
+    }
+
+    #[test]
+    fn starttls_hosts_are_included_in_dns_diagnostics() {
+        let config = Config::parse(
+            r#"[[monitors]]
+name = "Directory"
+type = "starttls"
+host = "localhost"
+port = 389
+protocol = "ldap"
+"#,
+        )
+        .unwrap();
+        let (hosts, icmp_required) = monitor_hosts(Some(&config));
+        assert_eq!(hosts, vec!["localhost".to_string()]);
+        assert!(!icmp_required);
     }
 
     #[test]

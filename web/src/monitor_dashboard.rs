@@ -11,16 +11,19 @@ use axum::{
     response::{Html, IntoResponse, Redirect, Response},
     Extension,
 };
-use illuin_core::{DnsRecordType, Monitor, MonitorConfig, MonitorState, MonitorType};
+use illuin_core::{
+    DnsRecordType, Monitor, MonitorConfig, MonitorState, MonitorType, StartTlsProtocol,
+};
 use serde::Deserialize;
 use std::collections::HashMap;
 use uuid::Uuid;
 
-const SUPPORTED_TYPES: [MonitorType; 6] = [
+const SUPPORTED_TYPES: [MonitorType; 7] = [
     MonitorType::Http,
     MonitorType::Tcp,
     MonitorType::Icmp,
     MonitorType::Tls,
+    MonitorType::StartTls,
     MonitorType::Dns,
     MonitorType::Push,
 ];
@@ -127,6 +130,12 @@ impl FormValues {
                 values.insert("port", "443");
                 values.insert("warning_days", "21");
             }
+            MonitorType::StartTls => {
+                values.insert("host", "");
+                values.insert("port", "587");
+                values.insert("protocol", "smtp");
+                values.insert("server_name", "");
+            }
             MonitorType::Dns => {
                 values.insert("host", "");
                 values.insert("record_type", "A");
@@ -230,6 +239,17 @@ impl FormValues {
                 values.insert("port", port.to_string());
                 values.insert("warning_days", warning_days.to_string());
             }
+            MonitorConfig::StartTls {
+                host,
+                port,
+                protocol,
+                server_name,
+            } => {
+                values.insert("host", host.clone());
+                values.insert("port", port.to_string());
+                values.insert("protocol", protocol.as_str());
+                values.insert("server_name", server_name.clone().unwrap_or_default());
+            }
             MonitorConfig::Dns {
                 host,
                 record_type,
@@ -262,6 +282,13 @@ fn url_safe_to_display(value: &str) -> bool {
             && url.query().is_none()
             && url.fragment().is_none()
     })
+}
+
+fn starttls_host_safe_to_display(value: &str) -> bool {
+    !value.trim().is_empty()
+        && !value.contains("://")
+        && !value.contains('@')
+        && !value.chars().any(char::is_whitespace)
 }
 
 fn parse_headers(value: &str) -> Result<Vec<(String, String)>, String> {
@@ -365,6 +392,18 @@ fn build_config(
             port: values.parse_or("port", 443)?,
             warning_days: values.parse_or("warning_days", 21)?,
         }),
+        MonitorType::StartTls => {
+            let protocol = values
+                .required("protocol")?
+                .parse::<StartTlsProtocol>()
+                .map_err(|_| "protocol is invalid".to_string())?;
+            Ok(MonitorConfig::StartTls {
+                host: values.required("host")?,
+                port: values.parse_or("port", 587)?,
+                protocol,
+                server_name: values.optional("server_name"),
+            })
+        }
         MonitorType::Dns => {
             let record_type = match values.get("record_type") {
                 "A" => DnsRecordType::A,
@@ -583,6 +622,23 @@ fn config_fields(monitor_type: MonitorType, values: &FormValues, is_edit: bool) 
                 "number"
             )
         ),
+        MonitorType::StartTls => format!(
+            "<h2>STARTTLS</h2>{}{}{}{}",
+            input("Host", "host", values.get("host"), "text"),
+            input("Port", "port", values.get("port"), "number"),
+            input(
+                "Protocol: smtp, imap, pop3, ftp, postgres, or ldap",
+                "protocol",
+                values.get("protocol"),
+                "text"
+            ),
+            input(
+                "TLS server name (optional)",
+                "server_name",
+                values.get("server_name"),
+                "text"
+            )
+        ),
         MonitorType::Dns => format!(
             "<h2>DNS</h2>{}{}{}{}",
             input("Host", "host", values.get("host"), "text"),
@@ -645,6 +701,13 @@ fn render_form(
             safe_values.insert("url", "");
         }
         safe_values.insert("headers", "");
+    }
+    if monitor_type == MonitorType::StartTls {
+        for field in ["host", "server_name"] {
+            if !starttls_host_safe_to_display(safe_values.get(field)) {
+                safe_values.insert(field, "");
+            }
+        }
     }
     let content = format!(
         "{}{}<form method=\"post\" action=\"{}\"><input type=\"hidden\" name=\"type\" value=\"{}\">{}{}{}{}{}{}{}{}<div class=\"actions\"><button type=\"submit\">{}</button><a href=\"/\">Cancel</a></div></form>",
@@ -1064,6 +1127,14 @@ mod tests {
                     ("warning_days", "21"),
                 ]);
             }
+            "starttls" => {
+                fields.extend([
+                    ("host", "example.com"),
+                    ("port", "587"),
+                    ("protocol", "smtp"),
+                    ("server_name", "localhost"),
+                ]);
+            }
             "dns" => {
                 fields.extend([
                     ("host", "example.com"),
@@ -1103,7 +1174,7 @@ mod tests {
     #[tokio::test]
     async fn all_supported_types_can_be_created() {
         let (state, storage) = test_state().await;
-        for monitor_type in ["http", "tcp", "icmp", "tls", "dns", "push"] {
+        for monitor_type in ["http", "tcp", "icmp", "tls", "starttls", "dns", "push"] {
             let response = send(
                 &state,
                 request(
@@ -1124,7 +1195,7 @@ mod tests {
         }
 
         let monitors = storage.list_monitors().await.unwrap();
-        assert_eq!(monitors.len(), 6);
+        assert_eq!(monitors.len(), 7);
         for monitor_type in SUPPORTED_TYPES {
             assert!(monitors
                 .iter()
@@ -1146,6 +1217,21 @@ mod tests {
             .find(|monitor| monitor.monitor_type == MonitorType::Push)
             .unwrap();
         assert!(storage.get_push_token(push.id).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn starttls_validation_errors_do_not_reflect_sensitive_hosts() {
+        let (state, storage) = test_state().await;
+        let body = create_body("starttls", "Sensitive")
+            .replace("host=example.com", "host=user%3Asuper-secret%40example.com");
+        let response = send(&state, request(Method::POST, "/monitors", body, None)).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = response_body(response).await;
+        assert!(!body.contains("super-secret"));
+        assert!(!body.contains("user:"));
+        assert!(!body.contains("user%3A"));
+        assert!(body.contains("name=\"host\" value=\"\""));
+        assert!(storage.list_monitors().await.unwrap().is_empty());
     }
 
     #[tokio::test]

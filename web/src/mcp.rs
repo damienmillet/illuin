@@ -382,6 +382,7 @@ impl MonitorDefinition {
             MonitorConfig::Tcp { .. } => MonitorType::Tcp,
             MonitorConfig::Icmp { .. } => MonitorType::Icmp,
             MonitorConfig::Tls { .. } => MonitorType::Tls,
+            MonitorConfig::StartTls { .. } => MonitorType::StartTls,
             MonitorConfig::Dns { .. } => MonitorType::Dns,
             MonitorConfig::Push { .. } => MonitorType::Push,
         };

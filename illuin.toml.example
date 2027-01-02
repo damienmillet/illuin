@@ -79,3 +79,14 @@ port = 443
 warning_days = 21
 interval_seconds = 3600
 timeout_seconds = 10
+
+# STARTTLS negotiation without application authentication
+[[monitors]]
+name = "Submission Service"
+type = "starttls"
+host = "mail.example.com"
+port = 587
+protocol = "smtp"
+server_name = "mail.example.com"
+interval_seconds = 60
+timeout_seconds = 10

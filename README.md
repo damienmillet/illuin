@@ -22,6 +22,7 @@ Self-hosted uptime monitor and status pages in Rust. A single static binary, zer
 - **Push/heartbeat monitoring** — inbound cron pings with missed-heartbeat incidents
 - **DNS monitoring** — A, AAAA, CNAME, and TXT resolution with expected-value assertions
 - **TLS certificate monitoring** — chain/hostname validation and configurable expiration alerts
+- **STARTTLS monitoring** — SMTP, IMAP, POP3, FTP, PostgreSQL, and LDAP negotiation with certificate validation
 - **SQLite embedded** — WAL mode, zero configuration
 - **REST API** — everything controllable via API
 - **MCP server** — scoped monitoring tools for AI agents over Streamable HTTP
@@ -33,7 +34,7 @@ Self-hosted uptime monitor and status pages in Rust. A single static binary, zer
 
 ## User documentation
 
-The versioned English M1 guide has a reproducible static-site build with navigation and link checking. See the [documentation build guide](docs/README.md) or run `python3 docs/build.py --clean && python3 docs/check_links.py` (Python 3.12, standard library only).
+The versioned English M2 guide has a reproducible static-site build with navigation and link checking. See the [documentation build guide](docs/README.md) or run `python3 docs/build.py --clean && python3 docs/check_links.py` (Python 3.12, standard library only).
 
 - [Overview](docs/site/content/index.html)
 - [Installation](docs/site/content/installation.html) · [Configuration](docs/site/content/configuration.html) · [Monitors](docs/site/content/monitors.html)
@@ -416,6 +417,26 @@ TLS monitors connect to `host` and `port` without a URL scheme, validate the cer
 `warning_days` controls the early-expiration threshold and defaults to `21`. Set it to `0` to disable the early-warning state. A valid certificate outside the threshold is `Up`. A valid certificate inside the threshold is `Degraded` after the configured `retries` threshold and creates a deduplicated incident with the `ssl` cause. Expired certificates, invalid chains, hostname mismatches, and other TLS failures are `Down`; connection or handshake timeouts use the `timeout` cause. A later valid check outside the threshold resolves the incident and restores `Up`.
 
 The check result includes `expiration_seconds` and `warning_days` in its details. The desired `Degraded` state is persisted with the check details, so incident escalation and recovery continue to use the existing runtime and SQLite storage.
+
+## STARTTLS Monitors
+
+STARTTLS monitors negotiate a TLS upgrade before validating the certificate; an open TCP port alone is not healthy. Set `type = "starttls"`, `host`, `port`, and one `protocol`: `smtp`, `imap`, `pop3`, `ftp`, `postgres`, or `ldap`. The checker performs SMTP `EHLO`/`STARTTLS`, IMAP `CAPABILITY`/`STARTTLS`, POP3 `CAPA`/`STLS`, FTP `AUTH TLS`, PostgreSQL `SSLRequest`, or the LDAP StartTLS extended request as appropriate.
+
+```toml
+[[monitors]]
+name = "Submission Service"
+type = "starttls"
+host = "mail.example.com"
+port = 587
+protocol = "smtp"
+server_name = "mail.example.com"
+interval_seconds = 60
+timeout_seconds = 10
+```
+
+`server_name` is optional and overrides the name used for SNI and certificate hostname validation while TCP connects to `host`. Certificate chains and hostnames use the Mozilla roots embedded through `webpki-roots`; custom CA management and insecure verification bypasses are not exposed. Typical ports are 587 (SMTP), 143 (IMAP), 110 (POP3), 21 (FTP), 5432 (PostgreSQL), and 389 (LDAP).
+
+These monitors test negotiation only and do not authenticate to the application. Hosts containing URL schemes, whitespace, or userinfo are rejected, and validation errors do not reflect sensitive input. DNS, connection, protocol negotiation, TLS handshake, and timeout failures have distinct safe errors; raw server responses are not returned or logged. Successful check details include `starttls_protocol` and DNS/connect/TLS timings. The existing retry, incident, notification, REST, MCP, dashboard, SQLite, and JSON backup behavior applies unchanged.
 
 ## DNS Monitors
 
