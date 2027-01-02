@@ -124,6 +124,12 @@ pub enum BackupMonitorConfig {
         json_path: Option<String>,
         json_expected: Option<String>,
         follow_redirects: bool,
+        #[serde(default)]
+        version_header: Option<String>,
+        #[serde(default)]
+        version_json_path: Option<String>,
+        #[serde(default)]
+        expected_version: Option<String>,
     },
     Tcp {
         host: String,
@@ -493,6 +499,9 @@ impl BackupMonitorConfig {
                 json_path,
                 json_expected,
                 follow_redirects,
+                version_header,
+                version_json_path,
+                expected_version,
                 ..
             } => Self::Http {
                 url: sanitized_http_url(url)?,
@@ -502,6 +511,9 @@ impl BackupMonitorConfig {
                 json_path: json_path.clone(),
                 json_expected: json_expected.clone(),
                 follow_redirects: *follow_redirects,
+                version_header: version_header.clone(),
+                version_json_path: version_json_path.clone(),
+                expected_version: expected_version.clone(),
             },
             MonitorConfig::Tcp {
                 host,
@@ -581,6 +593,9 @@ impl BackupMonitorConfig {
                 json_path,
                 json_expected,
                 follow_redirects,
+                version_header,
+                version_json_path,
+                expected_version,
             } => MonitorConfig::Http {
                 url: url.clone(),
                 expected_status: *expected_status,
@@ -592,6 +607,9 @@ impl BackupMonitorConfig {
                 basic_auth_user: None,
                 basic_auth_password: None,
                 headers: Vec::new(),
+                version_header: version_header.clone(),
+                version_json_path: version_json_path.clone(),
+                expected_version: expected_version.clone(),
             },
             Self::Tcp {
                 host,
@@ -1183,6 +1201,9 @@ mod tests {
                     "Authorization".to_string(),
                     "Bearer header-secret".to_string(),
                 )],
+                version_header: None,
+                version_json_path: None,
+                expected_version: None,
             },
             interval_seconds: 60,
             timeout_seconds: 10,
@@ -1647,6 +1668,47 @@ mod tests {
     }
 
     #[test]
+    fn http_version_backup_round_trip_preserves_extractor_and_expected_version() {
+        for (header, path) in [
+            (Some("X-Service-Version".to_string()), None),
+            (None, Some("service.build.version".to_string())),
+        ] {
+            let core = MonitorConfig::Http {
+                url: "https://example.com/health".to_string(),
+                expected_status: Some(200),
+                keyword: None,
+                keyword_inverted: false,
+                json_path: None,
+                json_expected: None,
+                follow_redirects: true,
+                basic_auth_user: None,
+                basic_auth_password: None,
+                headers: Vec::new(),
+                version_header: header.clone(),
+                version_json_path: path.clone(),
+                expected_version: Some("1.2.3".to_string()),
+            };
+            let backup = BackupMonitorConfig::from_core(&core).unwrap();
+            let json = serde_json::to_string(&backup).unwrap();
+            let decoded: BackupMonitorConfig = serde_json::from_str(&json).unwrap();
+            assert_eq!(decoded, backup);
+            match decoded.to_core() {
+                MonitorConfig::Http {
+                    version_header,
+                    version_json_path,
+                    expected_version,
+                    ..
+                } => {
+                    assert_eq!(version_header, header);
+                    assert_eq!(version_json_path, path);
+                    assert_eq!(expected_version.as_deref(), Some("1.2.3"));
+                }
+                _ => panic!("expected HTTP config"),
+            }
+        }
+    }
+
+    #[test]
     fn grpc_backup_round_trip_preserves_optional_service_and_tls() {
         for config in [
             GrpcMonitorConfig {
@@ -1839,6 +1901,9 @@ mod tests {
                 json_path: None,
                 json_expected: None,
                 follow_redirects: true,
+                version_header: None,
+                version_json_path: None,
+                expected_version: None,
             },
             interval_seconds: 60,
             timeout_seconds: 10,

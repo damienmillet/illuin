@@ -192,6 +192,7 @@ pub enum IncidentCause {
     PacketLoss,
     Jitter,
     ClockDrift,
+    VersionMismatch,
     ResponseMismatch,
     Unknown,
 }
@@ -210,6 +211,7 @@ impl fmt::Display for IncidentCause {
             IncidentCause::PacketLoss => write!(f, "packet_loss"),
             IncidentCause::Jitter => write!(f, "jitter"),
             IncidentCause::ClockDrift => write!(f, "clock_drift"),
+            IncidentCause::VersionMismatch => write!(f, "version_mismatch"),
             IncidentCause::ResponseMismatch => write!(f, "response_mismatch"),
             IncidentCause::Unknown => write!(f, "unknown"),
         }
@@ -406,7 +408,13 @@ impl Monitor {
 
         // Validate monitor-type-specific config
         match &self.config {
-            MonitorConfig::Http { url, .. } => {
+            MonitorConfig::Http {
+                url,
+                version_header,
+                version_json_path,
+                expected_version,
+                ..
+            } => {
                 if url.trim().is_empty() {
                     errors.push(FieldError::new("url", "HTTP URL cannot be empty"));
                 }
@@ -414,6 +422,53 @@ impl Monitor {
                     errors.push(FieldError::new(
                         "url",
                         "HTTP URL must start with http:// or https://",
+                    ));
+                }
+                let extractor_count = usize::from(version_header.is_some())
+                    + usize::from(version_json_path.is_some());
+                if extractor_count > 1 {
+                    errors.push(FieldError::new(
+                        "version_header",
+                        "HTTP version tracking accepts only one of version_header or version_json_path",
+                    ));
+                }
+                if extractor_count == 0 && expected_version.is_some() {
+                    errors.push(FieldError::new(
+                        "expected_version",
+                        "HTTP expected_version requires version_header or version_json_path",
+                    ));
+                }
+                if extractor_count == 1 && expected_version.is_none() {
+                    errors.push(FieldError::new(
+                        "expected_version",
+                        "HTTP expected_version is required when version tracking is enabled",
+                    ));
+                }
+                if version_header
+                    .as_deref()
+                    .is_some_and(|header| !valid_http_header_name(header))
+                {
+                    errors.push(FieldError::new(
+                        "version_header",
+                        "HTTP version_header must be a valid HTTP header name",
+                    ));
+                }
+                if version_json_path
+                    .as_deref()
+                    .is_some_and(|path| !valid_version_json_path(path))
+                {
+                    errors.push(FieldError::new(
+                        "version_json_path",
+                        "HTTP version_json_path must use non-empty dot-separated object fields",
+                    ));
+                }
+                if expected_version
+                    .as_deref()
+                    .is_some_and(|version| version.trim().is_empty())
+                {
+                    errors.push(FieldError::new(
+                        "expected_version",
+                        "HTTP expected_version cannot be empty",
                     ));
                 }
             }
@@ -694,6 +749,20 @@ impl Monitor {
     }
 }
 
+fn valid_http_header_name(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
+}
+
+fn valid_version_json_path(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .split('.')
+            .all(|segment| !segment.is_empty() && !segment.chars().any(char::is_control))
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 pub enum DnsRecordType {
     #[serde(rename = "A")]
@@ -872,6 +941,12 @@ pub enum MonitorConfig {
         basic_auth_password: Option<String>,
         #[serde(default)]
         headers: Vec<(String, String)>,
+        #[serde(default)]
+        version_header: Option<String>,
+        #[serde(default)]
+        version_json_path: Option<String>,
+        #[serde(default)]
+        expected_version: Option<String>,
     },
     Tcp {
         host: String,
@@ -1502,6 +1577,10 @@ mod tests {
         assert_eq!(IncidentCause::Jitter.to_string(), "jitter");
         assert_eq!(IncidentCause::ClockDrift.to_string(), "clock_drift");
         assert_eq!(
+            IncidentCause::VersionMismatch.to_string(),
+            "version_mismatch"
+        );
+        assert_eq!(
             IncidentCause::ResponseMismatch.to_string(),
             "response_mismatch"
         );
@@ -1520,6 +1599,9 @@ mod tests {
             basic_auth_user: None,
             basic_auth_password: None,
             headers: Vec::new(),
+            version_header: None,
+            version_json_path: None,
+            expected_version: None,
         };
         let monitor = Monitor::new("Test".to_string(), MonitorType::Http, config);
         assert_eq!(monitor.name, "Test");
@@ -1542,9 +1624,66 @@ mod tests {
             basic_auth_user: None,
             basic_auth_password: None,
             headers: Vec::new(),
+            version_header: None,
+            version_json_path: None,
+            expected_version: None,
         };
         let monitor = Monitor::new("Test".to_string(), MonitorType::Http, config);
         assert!(monitor.validate().is_ok());
+    }
+
+    fn http_version_config(
+        version_header: Option<&str>,
+        version_json_path: Option<&str>,
+        expected_version: Option<&str>,
+    ) -> MonitorConfig {
+        MonitorConfig::Http {
+            url: "https://example.com".to_string(),
+            expected_status: Some(200),
+            keyword: None,
+            keyword_inverted: false,
+            json_path: None,
+            json_expected: None,
+            follow_redirects: true,
+            basic_auth_user: None,
+            basic_auth_password: None,
+            headers: Vec::new(),
+            version_header: version_header.map(str::to_string),
+            version_json_path: version_json_path.map(str::to_string),
+            expected_version: expected_version.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn http_version_tracking_requires_one_complete_safe_extractor() {
+        for config in [
+            http_version_config(None, None, None),
+            http_version_config(Some("X-Service-Version"), None, Some("1.2.3")),
+            http_version_config(None, Some("service.build.version"), Some("1.2.3")),
+        ] {
+            Monitor::new("HTTP".to_string(), MonitorType::Http, config)
+                .validate()
+                .unwrap();
+        }
+
+        for config in [
+            http_version_config(
+                Some("X-Service-Version"),
+                Some("service.version"),
+                Some("1.2.3"),
+            ),
+            http_version_config(Some("X-Service-Version"), None, None),
+            http_version_config(None, None, Some("1.2.3")),
+            http_version_config(Some(""), None, Some("1.2.3")),
+            http_version_config(Some("X Bad Header"), None, Some("1.2.3")),
+            http_version_config(None, Some(""), Some("1.2.3")),
+            http_version_config(None, Some("service..version"), Some("1.2.3")),
+            http_version_config(None, Some("service.version"), Some(" ")),
+        ] {
+            assert!(Monitor::new("HTTP".to_string(), MonitorType::Http, config)
+                .validate()
+                .is_err());
+        }
     }
 
     #[test]
@@ -1560,6 +1699,9 @@ mod tests {
             basic_auth_user: None,
             basic_auth_password: None,
             headers: Vec::new(),
+            version_header: None,
+            version_json_path: None,
+            expected_version: None,
         };
         let mut monitor = Monitor::new("".to_string(), MonitorType::Http, config);
         monitor.name = "".to_string();
@@ -1581,6 +1723,9 @@ mod tests {
             basic_auth_user: None,
             basic_auth_password: None,
             headers: Vec::new(),
+            version_header: None,
+            version_json_path: None,
+            expected_version: None,
         };
         let monitor = Monitor::new("Test".to_string(), MonitorType::Http, config);
         let result = monitor.validate();
@@ -1600,6 +1745,9 @@ mod tests {
             basic_auth_user: None,
             basic_auth_password: None,
             headers: Vec::new(),
+            version_header: None,
+            version_json_path: None,
+            expected_version: None,
         };
         let mut monitor = Monitor::new("Test".to_string(), MonitorType::Http, config);
         monitor.interval_seconds = 10;
@@ -1712,6 +1860,9 @@ mod tests {
             basic_auth_user: None,
             basic_auth_password: None,
             headers: Vec::new(),
+            version_header: None,
+            version_json_path: None,
+            expected_version: None,
         };
         let json = serde_json::to_string(&config).unwrap();
         let back: MonitorConfig = serde_json::from_str(&json).unwrap();

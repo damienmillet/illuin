@@ -881,6 +881,9 @@ retention_days = 0
                 basic_auth_user: None,
                 basic_auth_password: None,
                 headers: Vec::new(),
+                version_header: None,
+                version_json_path: None,
+                expected_version: None,
             },
             interval_seconds: 30,
             timeout_seconds: 10,
@@ -896,6 +899,46 @@ retention_days = 0
         assert_eq!(monitor.interval_seconds, 30);
         assert_eq!(monitor.retries, 5);
         assert_eq!(monitor.group, Some("web".to_string()));
+    }
+
+    #[test]
+    fn test_parse_http_version_tracking_and_reject_invalid_extractors() {
+        let content = r#"[[monitors]]
+name = "HTTP version"
+type = "http"
+url = "https://example.com/health"
+version_header = "X-Service-Version"
+expected_version = "1.2.3"
+"#;
+        let config = Config::parse(content).expect("HTTP version config should parse");
+        match &config.monitors[0].config {
+            MonitorConfig::Http {
+                version_header,
+                version_json_path,
+                expected_version,
+                ..
+            } => {
+                assert_eq!(version_header.as_deref(), Some("X-Service-Version"));
+                assert_eq!(version_json_path, &None);
+                assert_eq!(expected_version.as_deref(), Some("1.2.3"));
+            }
+            _ => panic!("expected HTTP config"),
+        }
+
+        let empty = content.replace("expected_version = \"1.2.3\"", "expected_version = \"\"");
+        let errors = Config::parse(&empty).unwrap_err();
+        assert!(
+            errors.iter().any(|error| {
+                error.line == Some(6) && error.message.contains("expected_version")
+            }),
+            "{errors:?}"
+        );
+
+        let ambiguous = content.replace(
+            "expected_version = \"1.2.3\"",
+            "version_json_path = \"service.version\"\nexpected_version = \"1.2.3\"",
+        );
+        assert!(Config::parse(&ambiguous).is_err());
     }
 
     #[test]

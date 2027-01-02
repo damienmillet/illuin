@@ -1008,6 +1008,7 @@ fn row_to_check_result(row: &rusqlite::Row) -> rusqlite::Result<CheckResult> {
         "banner_mismatch" => IncidentCause::BannerMismatch,
         "packet_loss" => IncidentCause::PacketLoss,
         "clock_drift" => IncidentCause::ClockDrift,
+        "version_mismatch" => IncidentCause::VersionMismatch,
         "response_mismatch" => IncidentCause::ResponseMismatch,
         _ => IncidentCause::Unknown,
     });
@@ -1063,6 +1064,7 @@ fn row_to_incident(row: &rusqlite::Row) -> rusqlite::Result<Incident> {
         "banner_mismatch" => IncidentCause::BannerMismatch,
         "packet_loss" => IncidentCause::PacketLoss,
         "clock_drift" => IncidentCause::ClockDrift,
+        "version_mismatch" => IncidentCause::VersionMismatch,
         "response_mismatch" => IncidentCause::ResponseMismatch,
         _ => IncidentCause::Unknown,
     };
@@ -1432,6 +1434,28 @@ mod tests {
             }
             _ => unreachable!(),
         }
+    }
+
+    #[tokio::test]
+    async fn version_mismatch_cause_survives_storage_roundtrip() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        storage.migrate().await.unwrap();
+        let monitor = push_monitor();
+        storage.create_monitor(&monitor).await.unwrap();
+        storage
+            .record_check(&CheckResult::failure(
+                monitor.id,
+                7,
+                "Service version mismatch".to_string(),
+                IncidentCause::VersionMismatch,
+                CheckDetails::default(),
+            ))
+            .await
+            .unwrap();
+
+        let checks = storage.get_checks(monitor.id, 10).await.unwrap();
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].cause, Some(IncidentCause::VersionMismatch));
     }
 
     #[tokio::test]

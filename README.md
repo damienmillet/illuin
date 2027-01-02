@@ -16,7 +16,7 @@ Self-hosted uptime monitor and status pages in Rust. A single static binary, zer
 ## Features
 
 - **Single static binary** — no container, no runtime, just copy and execute
-- **HTTP/HTTPS monitoring** — status code, keyword detection, JSON path assertions
+- **HTTP/HTTPS monitoring** — status code, keyword detection, JSON path assertions, and optional service-version tracking
 - **TCP monitoring** — port checks with banner reading
 - **ICMP ping** — multi-packet with loss and optional jitter tolerance
 - **Push/heartbeat monitoring** — inbound cron pings with missed-heartbeat incidents
@@ -367,6 +367,36 @@ curl -X POST http://localhost:8080/api/maintenance \
 ```
 
 List windows with `GET /api/maintenance`; the response is `{"windows":[...]}`. Get one with `GET /api/maintenance/{id}`, replace it with a full JSON object using `PUT /api/maintenance/{id}` (the body `id` must match the path), and delete it with `DELETE /api/maintenance/{id}`. Domain validation failures for ranges, targets, references, recurrence durations, or timezones return `400`; malformed JSON, including unknown recurrence values, returns `422`; unknown window IDs return `404`.
+
+## HTTP Service Versions
+
+HTTP monitors can optionally track a service version without creating a separate monitor type. Configure exactly one extractor, `version_header` or `version_json_path`, together with `expected_version`. Supplying both extractors is rejected. Supplying neither disables version tracking, and `expected_version` is forbidden in that case. An extractor without a non-empty expected version is also rejected.
+
+```toml
+[[monitors]]
+name = "API Version Header"
+type = "http"
+url = "https://api.example.com/health"
+version_header = "X-Service-Version"
+expected_version = "1.2.3"
+interval_seconds = 60
+timeout_seconds = 5
+
+[[monitors]]
+name = "API Version JSON"
+type = "http"
+url = "https://api.example.com/version"
+version_json_path = "service.build.version"
+expected_version = "1.2.3"
+interval_seconds = 60
+timeout_seconds = 5
+```
+
+Header names must be valid HTTP tokens. JSON paths use non-empty dot-separated object fields, and the selected value must be a string; arrays, numbers, booleans, objects, and null are invalid. Surrounding whitespace is trimmed and comparison is case-sensitive. This version extractor is independent of the existing `json_path`/`json_expected` assertion.
+
+Transport, status, keyword, and existing JSON-assertion failures keep their ordinary precedence and are evaluated first. Only an otherwise successful HTTP exchange is evaluated for version. An exact match is `Up`. A mismatch, missing value, empty value, malformed JSON, or non-string/invalid value produces `success: true` with `details.state = "degraded"` and cause `version_mismatch`: the HTTP transaction succeeded, but the service version is degraded after the configured retries. A later exact match restores `Up` through the existing recovery and notification-deduplication path.
+
+Check details contain `service_version_observed` when available, `service_version_expected`, and `service_version_status` (`match`, `mismatch`, `missing`, `empty`, `malformed`, or `invalid`). Authenticated REST/MCP check responses expose these details, and the dashboard shows the latest observed/expected values and state with HTML escaping. New version errors are categorical and never include the response body or parser contents. Public status pages continue to expose state only. JSON backups preserve the configured extractor and expected version, but observed check-detail extras remain excluded. Tests use ephemeral loopback HTTP fixtures only.
 
 ## HTTP Check Timings
 
@@ -883,7 +913,7 @@ illuin backup restore --config /etc/illuin/illuin.toml \
 
 Format version `1` contains `settings`, `monitors`, `maintenance_windows`, `maintenance_states`, `status_pages`, `incidents`, `checks`, and `aggregates`. Monitor IDs, check IDs, incident/page/window IDs, timestamps, states, groups, tags, page associations and display order, maintenance settings, check timings, and hourly aggregates are preserved. Monitor intervals, timeouts, retries, enabled state, and other non-secret monitor settings are included. The `settings` object carries non-secret runtime values for retention days, reminder interval, server host, and server port; restored values are stored in `app_settings` and applied at startup, while explicit CLI flags and environment variables retain priority. Groups are represented by the existing monitor/maintenance group fields; there is no separate group table.
 
-The format deliberately excludes users, sessions, password hashes, API tokens, push tokens, notification credentials, and notification-delivery history. Raw check errors, `CheckDetails.extra`, and incident messages are also omitted because they can contain URLs or credentials. HTTP basic-auth fields and all headers are omitted. HTTP URLs are exported without userinfo, query strings, or fragments; restore rejects credential-bearing URLs rather than silently accepting them. PostgreSQL/MySQL configuration retains the host, database, username, TLS flag, and `password_env` variable name, but never a password value. gRPC configuration retains the host, port, optional service name, and TLS flag as operational topology. NTP configuration retains the host, port, and maximum absolute offset threshold. JSON export is refused while any UDP monitor exists because its payload and expected response can contain credentials; JSON restore also rejects those fields. Use a protected stopped-service SQLite file copy for UDP disaster recovery. Consequently, this is a portable non-secret backup, not a byte-for-byte SQLite copy or a secret/session portability mechanism.
+The format deliberately excludes users, sessions, password hashes, API tokens, push tokens, notification credentials, and notification-delivery history. Raw check errors, `CheckDetails.extra`, and incident messages are also omitted because they can contain URLs or credentials. HTTP basic-auth fields and all headers are omitted. HTTP URLs are exported without userinfo, query strings, or fragments; restore rejects credential-bearing URLs rather than silently accepting them. HTTP version extractors and expected versions are preserved, while observed version check-detail extras remain excluded. PostgreSQL/MySQL configuration retains the host, database, username, TLS flag, and `password_env` variable name, but never a password value. gRPC configuration retains the host, port, optional service name, and TLS flag as operational topology. NTP configuration retains the host, port, and maximum absolute offset threshold. JSON export is refused while any UDP monitor exists because its payload and expected response can contain credentials; JSON restore also rejects those fields. Use a protected stopped-service SQLite file copy for UDP disaster recovery. Consequently, this is a portable non-secret backup, not a byte-for-byte SQLite copy or a secret/session portability mechanism.
 
 The TOML file is not rewritten. Database paths, admin tokens, and notification-channel definitions are not portable; notification channels and their credentials must be copied or reconfigured separately. Non-secret runtime settings present in the TOML are included in `settings` when they are not already stored in `app_settings`. After restoring, reconfigure required HTTP credentials/headers and notification secrets, restore the environment variables referenced by SQL `password_env` names, create the first owner with `illuin user add`, rotate push tokens and create new scoped API tokens as needed, then restart and run `illuin doctor` and `illuin check`. A restored database has no users and therefore starts in setup mode until an owner is created; do not expose it publicly before completing this step.
 

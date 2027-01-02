@@ -118,6 +118,9 @@ impl FormValues {
                 values.insert("basic_auth_user", "");
                 values.insert("basic_auth_password", "");
                 values.insert("headers", "");
+                values.insert("version_header", "");
+                values.insert("version_json_path", "");
+                values.insert("expected_version", "");
             }
             MonitorType::Tcp => {
                 values.insert("host", "");
@@ -209,6 +212,9 @@ impl FormValues {
                 json_path,
                 json_expected,
                 follow_redirects,
+                version_header,
+                version_json_path,
+                expected_version,
                 ..
             } => {
                 values.insert(
@@ -237,6 +243,15 @@ impl FormValues {
                 values.insert("basic_auth_user", "");
                 values.insert("basic_auth_password", "");
                 values.insert("headers", "");
+                values.insert("version_header", version_header.clone().unwrap_or_default());
+                values.insert(
+                    "version_json_path",
+                    version_json_path.clone().unwrap_or_default(),
+                );
+                values.insert(
+                    "expected_version",
+                    expected_version.clone().unwrap_or_default(),
+                );
             }
             MonitorConfig::Tcp {
                 host,
@@ -446,6 +461,9 @@ fn build_config(
                 basic_auth_user,
                 basic_auth_password,
                 headers,
+                version_header: values.optional("version_header"),
+                version_json_path: values.optional("version_json_path"),
+                expected_version: values.optional("expected_version"),
             })
         }
         MonitorType::Tcp => Ok(MonitorConfig::Tcp {
@@ -672,7 +690,7 @@ fn textarea(label: &str, name: &str, value: &str) -> String {
 fn config_fields(monitor_type: MonitorType, values: &FormValues, is_edit: bool) -> String {
     match monitor_type {
         MonitorType::Http => format!(
-            "{}<h2>HTTP</h2>{}{}{}{}{}{}{}{}{}{}{}{}",
+            "{}<h2>HTTP</h2>{}{}{}{}{}{}{}{}{}{}{}{}<h2>Service version (optional)</h2>{}{}{}",
             input("URL", "url", values.get("url"), "url"),
             input(
                 "Expected status (blank for any)",
@@ -733,7 +751,25 @@ fn config_fields(monitor_type: MonitorType, values: &FormValues, is_edit: bool) 
                 "<p>Sensitive URLs, usernames, passwords, and header values are never displayed. Blank credential fields preserve their existing values.</p>".to_string()
             } else {
                 String::new()
-            }
+            },
+            input(
+                "Version header (alternative to JSON path)",
+                "version_header",
+                values.get("version_header"),
+                "text"
+            ),
+            input(
+                "Version JSON path (alternative to header)",
+                "version_json_path",
+                values.get("version_json_path"),
+                "text"
+            ),
+            input(
+                "Expected version",
+                "expected_version",
+                values.get("expected_version"),
+                "text"
+            )
         ),
         MonitorType::Tcp => format!(
             "<h2>TCP</h2>{}{}{}{}",
@@ -1367,6 +1403,9 @@ mod tests {
                     ("basic_auth_user", ""),
                     ("basic_auth_password", ""),
                     ("headers", ""),
+                    ("version_header", "X-Service-Version"),
+                    ("version_json_path", ""),
+                    ("expected_version", "1.2.3"),
                 ]);
             }
             "tcp" => {
@@ -1511,6 +1550,23 @@ mod tests {
             assert!(monitors
                 .iter()
                 .any(|monitor| monitor.monitor_type == monitor_type));
+        }
+        let http = monitors
+            .iter()
+            .find(|monitor| monitor.monitor_type == MonitorType::Http)
+            .unwrap();
+        match &http.config {
+            MonitorConfig::Http {
+                version_header,
+                version_json_path,
+                expected_version,
+                ..
+            } => {
+                assert_eq!(version_header.as_deref(), Some("X-Service-Version"));
+                assert_eq!(version_json_path, &None);
+                assert_eq!(expected_version.as_deref(), Some("1.2.3"));
+            }
+            _ => unreachable!(),
         }
         let icmp = monitors
             .iter()

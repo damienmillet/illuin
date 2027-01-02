@@ -14,7 +14,7 @@ illuin backup restore --config /etc/illuin/illuin.toml \
 <ul>
   <li>Users, sessions, password hashes, API tokens, push tokens, notification credentials, and notification-delivery history are excluded.</li>
   <li>Raw check errors, check-detail extras, and incident messages are omitted because they can contain secrets.</li>
-  <li>HTTP basic auth and all headers are omitted. URLs lose userinfo, query strings, and fragments; credential-bearing restore URLs are rejected.</li>
+  <li>HTTP basic auth and all headers are omitted. URLs lose userinfo, query strings, and fragments; credential-bearing restore URLs are rejected. The optional version extractor and expected version are preserved, while observed check-detail extras remain excluded.</li>
   <li>PostgreSQL/MySQL host, database, username, TLS flag, and <code>password_env</code> variable name are preserved. Password values are never stored or exported; restore the referenced environment variables.</li>
   <li>gRPC host, port, optional service name, and TLS flag are preserved as operational topology; protect backup files accordingly.</li>
   <li>NTP host, port, and maximum absolute offset threshold are preserved as operational topology.</li>

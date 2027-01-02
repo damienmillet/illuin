@@ -14,7 +14,10 @@ use axum::{
     routing::{get, post},
     Extension, Router,
 };
-use illuin_core::{Monitor, MonitorFilter, MonitorState, MonitorStatusFilter, MonitorType};
+use illuin_core::{
+    CheckResult, Monitor, MonitorConfig, MonitorFilter, MonitorState, MonitorStatusFilter,
+    MonitorType,
+};
 use serde::Deserialize;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -212,10 +215,16 @@ async fn monitor_status(
     )))
 }
 
+struct MonitorCard {
+    monitor: Monitor,
+    state: MonitorState,
+    latest_check: Option<CheckResult>,
+}
+
 async fn load_cards(
     state: &AppState,
     query: &DashboardQuery,
-) -> Result<Vec<(Monitor, MonitorState)>, StatusCode> {
+) -> Result<Vec<MonitorCard>, StatusCode> {
     let monitors = state
         .storage
         .list_monitors_filtered(&query.filter()?)
@@ -229,7 +238,18 @@ async fn load_cards(
             .await
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
             .unwrap_or_default();
-        cards.push((monitor, monitor_state));
+        let latest_check = state
+            .storage
+            .get_checks(monitor.id, 1)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .into_iter()
+            .next();
+        cards.push(MonitorCard {
+            monitor,
+            state: monitor_state,
+            latest_check,
+        });
     }
     Ok(cards)
 }
@@ -273,7 +293,64 @@ fn status_filter_name(status: MonitorStatusFilter) -> Cow<'static, str> {
     }
 }
 
-fn render_groups(cards: &[(Monitor, MonitorState)], can_write: bool) -> String {
+fn render_version(card: &MonitorCard) -> String {
+    let MonitorConfig::Http {
+        version_header,
+        version_json_path,
+        expected_version,
+        ..
+    } = &card.monitor.config
+    else {
+        return String::new();
+    };
+    if version_header.is_none() && version_json_path.is_none() {
+        return String::new();
+    }
+    let status = card
+        .latest_check
+        .as_ref()
+        .and_then(|result| result.details.extra.get("service_version_status"))
+        .map(String::as_str)
+        .unwrap_or("unavailable");
+    let state = match status {
+        "match" | "mismatch" | "missing" | "empty" | "malformed" | "invalid" => status,
+        _ => "unavailable",
+    };
+    let status_text = match state {
+        "match" => tr_html("dashboard.version.match"),
+        "mismatch" => tr_html("dashboard.version.mismatch"),
+        "missing" => tr_html("dashboard.version.missing"),
+        "empty" => tr_html("dashboard.version.empty"),
+        "malformed" => tr_html("dashboard.version.malformed"),
+        "invalid" => tr_html("dashboard.version.invalid"),
+        _ => tr_html("dashboard.version.unavailable"),
+    };
+    let observed = card
+        .latest_check
+        .as_ref()
+        .and_then(|result| result.details.extra.get("service_version_observed"))
+        .map(String::as_str)
+        .filter(|value| !value.is_empty())
+        .map(escape_html)
+        .unwrap_or_else(|| tr_html("dashboard.version.unavailable"));
+    let expected = card
+        .latest_check
+        .as_ref()
+        .and_then(|result| result.details.extra.get("service_version_expected"))
+        .map(String::as_str)
+        .or(expected_version.as_deref())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(escape_html)
+        .unwrap_or_else(|| tr_html("dashboard.version.unavailable"));
+    let label = tr_html("dashboard.version.observed");
+    let expected_label = tr_html("dashboard.version.expected");
+    format!(
+        "<div class=\"monitor-version\" data-version-state=\"{state}\"><span>{label}: {observed}</span> <span>{expected_label}: {expected}</span> <span>{status_text}</span></div>"
+    )
+}
+
+fn render_groups(cards: &[MonitorCard], can_write: bool) -> String {
     if cards.is_empty() {
         let empty = tr_html("dashboard.filters.empty");
         let clear = tr_html("dashboard.filters.clear");
@@ -281,10 +358,10 @@ fn render_groups(cards: &[(Monitor, MonitorState)], can_write: bool) -> String {
             r#"<p class="empty-results">{empty} <a id="clear-filters" href="/">{clear}</a>.</p>"#
         );
     }
-    let mut groups = BTreeMap::<String, Vec<&(Monitor, MonitorState)>>::new();
+    let mut groups = BTreeMap::<String, Vec<&MonitorCard>>::new();
     for card in cards {
         groups
-            .entry(card.0.group.clone().unwrap_or_default())
+            .entry(card.monitor.group.clone().unwrap_or_default())
             .or_default()
             .push(card);
     }
@@ -298,8 +375,9 @@ fn render_groups(cards: &[(Monitor, MonitorState)], can_write: bool) -> String {
             };
             let cards = cards
                 .into_iter()
-                .map(|(monitor, state)| {
-                    let (class, status_text) = status(monitor, *state);
+                .map(|card| {
+                    let monitor = &card.monitor;
+                    let (class, status_text) = status(monitor, card.state);
                     let status_text = escape_html(status_text.as_ref());
                     let name = escape_html(&monitor.name);
                     let monitor_type = escape_html(monitor_type_name(monitor.monitor_type).as_ref());
@@ -326,11 +404,13 @@ fn render_groups(cards: &[(Monitor, MonitorState)], can_write: bool) -> String {
                     } else {
                         String::new()
                     };
+                    let version = render_version(card);
                     format!(
                         r#"<article class="monitor-card {class}">
   <div class="monitor-name">{name}</div>
   <div class="monitor-type">{monitor_type}</div>
   <div class="monitor-tags">{tags}</div>
+  {version}
   <span class="status-badge {class}">{status_text}</span>
   <a id="latency-{monitor_id}" href="/monitors/{monitor_id}/latency">{latency}</a>
   {actions}
@@ -367,7 +447,7 @@ fn render_refresh_controls(query: &DashboardQuery) -> String {
 }
 
 fn render_status_fragment(
-    cards: &[(Monitor, MonitorState)],
+    cards: &[MonitorCard],
     can_write: bool,
     query: &DashboardQuery,
 ) -> String {
@@ -382,7 +462,7 @@ fn render_status_fragment(
 fn render_page(
     ctx: &AuthContext,
     all_monitors: &[Monitor],
-    cards: &[(Monitor, MonitorState)],
+    cards: &[MonitorCard],
     query: &DashboardQuery,
 ) -> String {
     let groups = all_monitors
@@ -503,6 +583,7 @@ button {{ padding:8px 12px; border:1px solid var(--accent); border-radius:4px; b
 .monitor-card.paused {{ border-left-color:var(--muted); }}
 .monitor-name {{ font-weight:600; overflow-wrap:anywhere; }}
 .monitor-type,.monitor-tags {{ font-size:.85rem; color:var(--muted); overflow-wrap:anywhere; }}
+.monitor-version {{ display:flex; flex-wrap:wrap; gap:.35rem 1rem; font-size:.85rem; color:var(--muted); overflow-wrap:anywhere; }}
 .status-badge {{ display:inline-block; padding:.15rem .5rem; border-radius:4px; background:var(--neutral-bg); color:var(--neutral-ink); font-size:.75rem; font-weight:600; text-transform:uppercase; }}
 .status-badge.up {{ background:var(--up-bg); color:var(--up-ink); }}
 .status-badge.down {{ background:var(--down-bg); color:var(--down-ink); }}
@@ -583,6 +664,14 @@ mod tests {
         }
     }
 
+    fn card(monitor: Monitor, state: MonitorState) -> MonitorCard {
+        MonitorCard {
+            monitor,
+            state,
+            latest_check: None,
+        }
+    }
+
     fn attribute(html: &str, id: &str, name: &str) -> String {
         let id_marker = format!("id=\"{id}\"");
         let id_position = html.find(&id_marker).unwrap();
@@ -606,7 +695,7 @@ mod tests {
         let html = render_page(
             &AuthContext::SetupMode,
             std::slice::from_ref(&monitor),
-            &[(monitor.clone(), MonitorState::Degraded)],
+            &[card(monitor.clone(), MonitorState::Degraded)],
             &query,
         );
         assert!(html.contains("Degraded"));
@@ -619,7 +708,7 @@ mod tests {
 
         let mut paused = monitor;
         paused.enabled = false;
-        let html = render_groups(&[(paused, MonitorState::Up)], false);
+        let html = render_groups(&[card(paused, MonitorState::Up)], false);
         assert!(html.contains("Paused"));
         assert!(html.contains("monitor-card paused"));
     }
@@ -685,7 +774,7 @@ mod tests {
         let html = render_page(
             &AuthContext::SetupMode,
             std::slice::from_ref(&monitor),
-            &[(monitor.clone(), MonitorState::Up)],
+            &[card(monitor.clone(), MonitorState::Up)],
             &DashboardQuery::default(),
         );
         assert!(html.contains("@media(prefers-color-scheme:dark)"));
@@ -748,7 +837,7 @@ mod tests {
         let html = render_page(
             &AuthContext::SetupMode,
             std::slice::from_ref(&monitor),
-            &[(monitor.clone(), MonitorState::Down)],
+            &[card(monitor.clone(), MonitorState::Down)],
             &query,
         );
 
@@ -818,6 +907,95 @@ mod tests {
         assert!(!html.contains("aria-live="));
         assert!(html.contains("No monitors match these filters"));
         assert!(html.contains("id=\"clear-filters\""));
+    }
+
+    #[tokio::test]
+    async fn http_version_status_is_rendered_from_the_latest_check() {
+        let concrete = Arc::new(SqliteStorage::new_in_memory().await.unwrap());
+        concrete.migrate().await.unwrap();
+        let monitor = Monitor {
+            id: Uuid::new_v4(),
+            name: "Version API".to_string(),
+            monitor_type: MonitorType::Http,
+            config: MonitorConfig::Http {
+                url: "https://example.com/health".to_string(),
+                expected_status: Some(200),
+                keyword: None,
+                keyword_inverted: false,
+                json_path: None,
+                json_expected: None,
+                follow_redirects: true,
+                basic_auth_user: None,
+                basic_auth_password: None,
+                headers: Vec::new(),
+                version_header: Some("X-Service-Version".to_string()),
+                version_json_path: None,
+                expected_version: Some("9.9.9".to_string()),
+            },
+            interval_seconds: 60,
+            timeout_seconds: 2,
+            retries: 1,
+            enabled: true,
+            group: None,
+            tags: Vec::new(),
+        };
+        concrete.create_monitor(&monitor).await.unwrap();
+        let mut details = illuin_core::CheckDetails {
+            state: Some(MonitorState::Degraded),
+            ..Default::default()
+        };
+        details
+            .extra
+            .insert("service_version_status".to_string(), "mismatch".to_string());
+        details.extra.insert(
+            "service_version_observed".to_string(),
+            "2.0.0<script>".to_string(),
+        );
+        details
+            .extra
+            .insert("service_version_expected".to_string(), "1.0.0".to_string());
+        concrete
+            .record_check(&illuin_core::CheckResult {
+                monitor_id: monitor.id,
+                timestamp: jiff::Timestamp::now(),
+                success: true,
+                latency_ms: 1,
+                error: Some("Service version mismatch".to_string()),
+                cause: Some(illuin_core::IncidentCause::VersionMismatch),
+                details,
+            })
+            .await
+            .unwrap();
+        concrete
+            .set_monitor_state(monitor.id, MonitorState::Degraded)
+            .await
+            .unwrap();
+        let storage: Arc<dyn Storage> = concrete;
+        let state = AppState {
+            storage: storage.clone(),
+            admin_token: None,
+            mcp: McpConfig::default(),
+            auth: crate::auth::AuthConfig::default(),
+            runtime: Arc::new(MonitorRuntime::new(storage)),
+        };
+
+        let response = build_router(state)
+            .oneshot(
+                Request::get("/monitors/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let html = String::from_utf8(body.to_vec()).unwrap();
+        assert!(html.contains("data-version-state=\"mismatch\""));
+        assert!(html.contains("2.0.0&lt;script&gt;"));
+        assert!(html.contains("1.0.0"));
+        assert!(!html.contains("9.9.9"));
+        assert!(html.contains("Mismatch"));
+        assert!(!html.contains("2.0.0<script>"));
     }
 
     #[tokio::test]
