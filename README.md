@@ -985,6 +985,7 @@ The CI pipeline runs on every pull request to `main` and includes:
 |-----|-------------|
 | **Check** | `cargo fmt --check`, `cargo clippy` (with `-D warnings`), `cargo build --all-targets`, `cargo test --workspace` |
 | **M0 Acceptance** | Builds the static release binary and verifies every M0 behavior and performance threshold on loopback |
+| **M1 Acceptance** | Verifies the complete M1 catalog, critical process scenarios, and all M0 regressions on loopback |
 | **Security Audit** | `cargo audit` for known vulnerabilities |
 | **musl Check** | Verifies the project compiles for `x86_64-unknown-linux-musl` target |
 
@@ -992,6 +993,12 @@ Run the complete M0 verification locally on Linux x86_64 with the [acceptance gu
 
 ```bash
 python3 scripts/verify_m0_acceptance.py
+```
+
+Run the complete M1 catalog and M0 regression verification with the [M1 acceptance guide](docs/m1-acceptance.md):
+
+```bash
+python3 scripts/verify_m1_acceptance.py
 ```
 
 ## Releases
