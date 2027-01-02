@@ -7,6 +7,10 @@ sudo ./illuin install
 sudo systemctl enable --now illuin</code></pre>
 <p>Use the ARM64 musl asset on AArch64. The installer copies the binary to <code>/usr/local/bin/illuin</code>, creates the <code>illuin</code> system user, writes configuration under <code>/etc/illuin</code>, stores data under <code>/var/lib/illuin</code>, and installs a hardened systemd unit.</p>
 <p>The installer or deployment script can create <code>/etc/illuin/illuin.env</code> with random credentials. It uses mode <code>0600</code> and never overwrites an existing file. Keep this file readable only by the service administrator; do not commit it or print its values.</p>
+<h2 id="automated-installer">Automated installer</h2>
+<pre><code>curl -fsSL https://raw.githubusercontent.com/damienmillet/illuin/main/deploy/install.sh | sh</code></pre>
+<p>The script downloads the binary and systemd unit from the same selected release. Set <code>ILLUIN_VERSION</code> in the <code>sh</code> environment to pin both downloads. It reloads systemd when <code>/etc/systemd/system</code> exists but does not enable or start the service.</p>
+<pre><code>sudo systemctl enable --now illuin</code></pre>
 <h2 id="icmp">ICMP privileges</h2>
 <p>ICMP monitors invoke the system <code>ping</code> command and need suitable raw-socket permission. On Linux, install <code>iputils-ping</code> or <code>iputils</code> and grant only the required capability:</p>
 <pre><code>sudo setcap cap_net_raw+ep /usr/local/bin/illuin</code></pre>
