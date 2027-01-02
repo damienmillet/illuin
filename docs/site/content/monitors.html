@@ -11,6 +11,7 @@
 <tr><td>PostgreSQL</td><td>Explicit host, port, database, username, and <code>password_env</code>. Authenticates and runs only <code>SELECT 1</code>; optional required TLS verifies the certificate and hostname.</td></tr>
 <tr><td>MySQL</td><td>Explicit host, port, database, username, and <code>password_env</code>. Authenticates and runs only <code>SELECT 1</code>; optional required TLS verifies the certificate and hostname.</td></tr>
 <tr><td>UDP</td><td>Non-empty text/hex payload with exact response-datagram validation or explicit send-only mode, bounded response size, and configurable timeout.</td></tr>
+<tr><td>gRPC Health</td><td>Standard <code>grpc.health.v1.Health/Check</code> for overall or named-service health, with optional required TLS and certificate/hostname verification.</td></tr>
 <tr><td>DNS</td><td>Host, A/AAAA/CNAME/TXT record type, optional expected value, and optional IP:port resolver.</td></tr>
 <tr><td>Push</td><td>Grace period for inbound heartbeats. Missed heartbeats create incidents; each monitor has a dedicated rotatable push token.</td></tr>
 </tbody>
@@ -87,6 +88,20 @@ timeout_seconds = 2</code></pre>
 <p>When <code>send_only = false</code>, a non-empty <code>expected_response</code> is required. The first response datagram must match exactly. No response produces a timeout; different or oversized responses produce <code>response_mismatch</code>. <code>max_response_bytes</code> defaults to <code>1024</code> and must be between 1 and 65,507. When <code>send_only = true</code>, <code>expected_response</code> must be omitted. Success then means only that the local operating system accepted the datagram send, not that a remote application received it; send-only can succeed even when no listener exists and must not be used as proof of port availability.</p>
 <p>The existing <code>timeout_seconds</code> covers DNS, setup, send, and response waiting. Errors distinguish DNS, send, receive, timeout, unreachable port, invalid configuration, and mismatch without echoing payload or response contents. Invalid hex and contradictory mode fields are rejected with line-aware TOML errors.</p>
 <p>MCP redacts UDP payloads and expected responses. Dashboard edit forms never display them and preserve stored values when fields are submitted blank. JSON export is refused while any UDP monitor exists, and restore rejects <code>payload</code> and <code>expected_response</code>, because these values can be credentials. Use a protected stopped-service SQLite file copy for recovery. Tests use ephemeral loopback UDP fixtures only.</p>
+<h2 id="grpc">gRPC standard health checks</h2>
+<p>gRPC monitors call <code>grpc.health.v1.Health/Check</code>. The optional <code>service</code> field selects a named service; an empty or omitted value checks overall server health. The dashboard pre-fills port <code>50051</code>.</p>
+<pre><code>[[monitors]]
+name = "gRPC health"
+type = "grpc"
+host = "grpc.example.com"
+port = 50051
+service = "example.health"
+tls = true
+interval_seconds = 60
+timeout_seconds = 2</code></pre>
+<p>Only <code>SERVING</code> is healthy. <code>NOT_SERVING</code>, <code>UNKNOWN</code>, <code>SERVICE_UNKNOWN</code>, unrecognized statuses, unknown services, RPC errors, unavailable servers, and deadline expiry are non-healthy. The existing <code>timeout_seconds</code> covers DNS, connection, TLS negotiation, and the RPC.</p>
+<p><code>tls</code> defaults to <code>false</code>. When true, TLS is required with certificate-chain and hostname verification against embedded Mozilla roots. The configured host is retained for SNI and verification while the connection uses the resolved address. No insecure-verification bypass or custom-CA option is exposed. Errors omit service names, credentials, sensitive metadata, and raw Tonic/transport messages. Success details include <code>grpc_status</code>, <code>service_name_configured</code>, and <code>tls_required</code>.</p>
+<p>gRPC integrates with SQLite, JSON backup, REST, MCP, dashboard forms, and doctor. Backup preserves the service name as operational topology and must be protected accordingly. Tests use the real Tonic client and generated health service against ephemeral loopback fixtures only.</p>
 <h2 id="dashboard">Dashboard management</h2>
 <p>Owners and admins can create, edit, delete, pause, resume, and run monitors from the server-rendered dashboard; viewers remain read-only. Every action has an equivalent documented REST endpoint. The monitor type is fixed during editing. Credential fields and sensitive URLs are never populated on edit: blank fields preserve existing values, explicit clear checkboxes remove basic auth or headers, and push tokens are displayed only once after creation.</p>
 <p>The monitor-status fragment refreshes every 5 seconds through <code>GET /monitors/status</code> with the active search, group, and status filters. The filter form is not replaced. Automatic updates are silent for screen readers; the keyboard-accessible <strong>Refresh statuses</strong> link announces manual results, preserves focus across swaps, and works as a full-page filtered reload without JavaScript.</p>
@@ -101,4 +116,4 @@ Authorization: Bearer &lt;dedicated-push-token&gt;</code></pre>
 <h2 id="latency">Timing details</h2>
 <p>Successful raw checks retain DNS/connect/TLS/TTFB phases when available. Missing phases are omitted rather than reported as zero. Aggregates contribute to total latency but do not invent phase detail. See <a href="status-pages.html">Status pages and latency</a> for charts and supported periods.</p>
 <h2 id="m2">Not yet available</h2>
-<p>gRPC and NTP monitor types remain planned M2 work and are not available as documented monitor types.</p>
+<p>The NTP monitor type remains planned M2 work and is not available as a documented monitor type.</p>

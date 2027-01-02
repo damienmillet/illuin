@@ -256,6 +256,7 @@ fn monitor_type_name(monitor_type: MonitorType) -> Cow<'static, str> {
         MonitorType::Postgres => text("dashboard.type.postgres"),
         MonitorType::Mysql => text("dashboard.type.mysql"),
         MonitorType::Udp => text("dashboard.type.udp"),
+        MonitorType::Grpc => text("dashboard.type.grpc"),
         MonitorType::Dns => text("dashboard.type.dns"),
         MonitorType::Push => text("dashboard.type.push"),
         _ => Cow::Owned(format!("{monitor_type:?}")),

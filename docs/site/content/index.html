@@ -1,11 +1,11 @@
 <h1>Illuin M2 user guide</h1>
 <p>Illuin is a self-hosted uptime monitor and public status-page server distributed as a single static Rust binary. This versioned English guide covers M0/M1 behavior and delivered M2 features; the README remains the quick reference.</p>
-<div class="note"><strong>Scope:</strong> STARTTLS, PostgreSQL, MySQL, and UDP are documented as delivered M2 monitors. gRPC/NTP checks, high availability, remote agents, subscribers, PostgreSQL storage, dashboard OIDC, and MFA remain planned work and are not described as delivered features.</div>
+<div class="note"><strong>Scope:</strong> STARTTLS, PostgreSQL, MySQL, UDP, and gRPC health are documented as delivered M2 monitors. NTP checks, high availability, remote agents, subscribers, PostgreSQL storage, dashboard OIDC, and MFA remain planned work and are not described as delivered features.</div>
 <h2>Documentation map</h2>
 <ul class="card-grid">
   <li><a href="installation.html">Installation</a><br>Binary, systemd, paths, and privileges.</li>
   <li><a href="configuration.html">Configuration</a><br>TOML, environment, validation, and precedence.</li>
-  <li><a href="monitors.html">Monitors</a><br>HTTP, TCP, ICMP, TLS, STARTTLS, PostgreSQL, MySQL, UDP, DNS, and push checks.</li>
+  <li><a href="monitors.html">Monitors</a><br>HTTP, TCP, ICMP, TLS, STARTTLS, PostgreSQL, MySQL, UDP, gRPC health, DNS, and push checks.</li>
   <li><a href="incidents.html">Incidents and retention</a><br>State transitions, deduplication, aggregates, and latency.</li>
   <li><a href="maintenance.html">Maintenance</a><br>One-time, daily, and weekly windows.</li>
   <li><a href="notifications.html">Notifications</a><br>Delivery channels, retries, and reminders.</li>

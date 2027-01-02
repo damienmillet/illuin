@@ -12,14 +12,14 @@ use axum::{
     Extension,
 };
 use illuin_core::{
-    DnsRecordType, Monitor, MonitorConfig, MonitorState, MonitorType, SqlMonitorConfig,
-    StartTlsProtocol, UdpEncoding, UdpMonitorConfig,
+    DnsRecordType, GrpcMonitorConfig, Monitor, MonitorConfig, MonitorState, MonitorType,
+    SqlMonitorConfig, StartTlsProtocol, UdpEncoding, UdpMonitorConfig,
 };
 use serde::Deserialize;
 use std::collections::HashMap;
 use uuid::Uuid;
 
-const SUPPORTED_TYPES: [MonitorType; 10] = [
+const SUPPORTED_TYPES: [MonitorType; 11] = [
     MonitorType::Http,
     MonitorType::Tcp,
     MonitorType::Icmp,
@@ -28,6 +28,7 @@ const SUPPORTED_TYPES: [MonitorType; 10] = [
     MonitorType::Postgres,
     MonitorType::Mysql,
     MonitorType::Udp,
+    MonitorType::Grpc,
     MonitorType::Dns,
     MonitorType::Push,
 ];
@@ -163,6 +164,11 @@ impl FormValues {
                 values.insert("response_encoding", "text");
                 values.insert("max_response_bytes", "1024");
             }
+            MonitorType::Grpc => {
+                values.insert("host", "");
+                values.insert("port", "50051");
+                values.insert("service", "");
+            }
             MonitorType::Dns => {
                 values.insert("host", "");
                 values.insert("record_type", "A");
@@ -297,6 +303,14 @@ impl FormValues {
                 values.insert("max_response_bytes", config.max_response_bytes.to_string());
                 if config.send_only {
                     values.insert("send_only", "on");
+                }
+            }
+            MonitorConfig::Grpc(config) => {
+                values.insert("host", config.host.clone());
+                values.insert("port", config.port.to_string());
+                values.insert("service", config.service.clone());
+                if config.tls {
+                    values.insert("tls", "on");
                 }
             }
             MonitorConfig::Dns {
@@ -524,6 +538,12 @@ fn build_config(
                 send_only,
             }))
         }
+        MonitorType::Grpc => Ok(MonitorConfig::Grpc(GrpcMonitorConfig {
+            host: values.required("host")?,
+            port: values.parse_or("port", 50051)?,
+            service: values.optional("service").unwrap_or_default(),
+            tls: values.checked("tls"),
+        })),
         MonitorType::Dns => {
             let record_type = match values.get("record_type") {
                 "A" => DnsRecordType::A,
@@ -821,6 +841,18 @@ fn config_fields(monitor_type: MonitorType, values: &FormValues, is_edit: bool) 
                 String::new()
             }
         ),
+        MonitorType::Grpc => format!(
+            "<h2>gRPC Health</h2>{}{}{}{}",
+            input("Host", "host", values.get("host"), "text"),
+            input("Port", "port", values.get("port"), "number"),
+            input(
+                "Service name (blank for overall server health)",
+                "service",
+                values.get("service"),
+                "text"
+            ),
+            checkbox("Require verified TLS", "tls", values.checked("tls"))
+        ),
         MonitorType::Dns => format!(
             "<h2>DNS</h2>{}{}{}{}",
             input("Host", "host", values.get("host"), "text"),
@@ -897,6 +929,9 @@ fn render_form(
         }
         safe_values.insert("username", "");
         safe_values.insert("password_env", "");
+    }
+    if monitor_type == MonitorType::Grpc && !host_safe_to_display(safe_values.get("host")) {
+        safe_values.insert("host", "");
     }
     if monitor_type == MonitorType::Udp {
         if !host_safe_to_display(safe_values.get("host")) {
@@ -1359,6 +1394,14 @@ mod tests {
                     ("max_response_bytes", "1024"),
                 ]);
             }
+            "grpc" => {
+                fields.extend([
+                    ("host", "127.0.0.1"),
+                    ("port", "50051"),
+                    ("service", "example.health"),
+                    ("tls", "on"),
+                ]);
+            }
             "dns" => {
                 fields.extend([
                     ("host", "example.com"),
@@ -1399,7 +1442,8 @@ mod tests {
     async fn all_supported_types_can_be_created() {
         let (state, storage) = test_state().await;
         for monitor_type in [
-            "http", "tcp", "icmp", "tls", "starttls", "postgres", "mysql", "udp", "dns", "push",
+            "http", "tcp", "icmp", "tls", "starttls", "postgres", "mysql", "udp", "grpc", "dns",
+            "push",
         ] {
             let response = send(
                 &state,
@@ -1421,7 +1465,7 @@ mod tests {
         }
 
         let monitors = storage.list_monitors().await.unwrap();
-        assert_eq!(monitors.len(), 10);
+        assert_eq!(monitors.len(), 11);
         for monitor_type in SUPPORTED_TYPES {
             assert!(monitors
                 .iter()

@@ -966,6 +966,7 @@ fn row_to_monitor(row: &rusqlite::Row) -> rusqlite::Result<Monitor> {
         "postgres" => MonitorType::Postgres,
         "mysql" => MonitorType::Mysql,
         "udp" => MonitorType::Udp,
+        "grpc" => MonitorType::Grpc,
         _ => MonitorType::Http,
     };
 
@@ -1395,6 +1396,39 @@ mod tests {
         assert_eq!(checks[0].details.ttfb_ms, Some(4));
         let serialized = serde_json::to_value(&checks[0].details).unwrap();
         assert!(serialized["tls_ms"].is_null());
+    }
+
+    #[tokio::test]
+    async fn grpc_config_survives_storage_roundtrip() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        storage.migrate().await.unwrap();
+        let monitor = Monitor {
+            id: Uuid::new_v4(),
+            name: "gRPC health".to_string(),
+            monitor_type: MonitorType::Grpc,
+            config: MonitorConfig::Grpc(illuin_core::GrpcMonitorConfig {
+                host: "127.0.0.1".to_string(),
+                port: 50051,
+                service: "example.health".to_string(),
+                tls: true,
+            }),
+            interval_seconds: 60,
+            timeout_seconds: 2,
+            retries: 1,
+            enabled: true,
+            group: None,
+            tags: Vec::new(),
+        };
+        storage.create_monitor(&monitor).await.unwrap();
+        let stored = storage.get_monitor(monitor.id).await.unwrap().unwrap();
+        assert_eq!(stored.monitor_type, MonitorType::Grpc);
+        match stored.config {
+            MonitorConfig::Grpc(config) => {
+                assert_eq!(config.service, "example.health");
+                assert!(config.tls);
+            }
+            _ => unreachable!(),
+        }
     }
 
     #[tokio::test]

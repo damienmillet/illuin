@@ -122,6 +122,7 @@ impl MonitorEntry {
             MonitorConfig::Postgres(_) => MonitorType::Postgres,
             MonitorConfig::Mysql(_) => MonitorType::Mysql,
             MonitorConfig::Udp(_) => MonitorType::Udp,
+            MonitorConfig::Grpc(_) => MonitorType::Grpc,
             MonitorConfig::Dns { .. } => MonitorType::Dns,
             MonitorConfig::Push { .. } => MonitorType::Push,
         };
@@ -1020,6 +1021,34 @@ timeout_seconds = 5
         assert!(errors
             .iter()
             .any(|error| { error.line == Some(5) && error.message.contains("STARTTLS port") }));
+    }
+
+    #[test]
+    fn test_parse_grpc_health_monitor_and_reject_sensitive_service_errors() {
+        let content = r#"[[monitors]]
+name = "gRPC health"
+type = "grpc"
+host = "127.0.0.1"
+port = 50051
+service = "example.health"
+tls = true
+interval_seconds = 60
+timeout_seconds = 2
+"#;
+        let config = Config::parse(content).expect("gRPC config should parse");
+        let monitor = config.monitors[0].to_monitor();
+        assert_eq!(monitor.monitor_type, MonitorType::Grpc);
+        assert!(matches!(monitor.config, MonitorConfig::Grpc(_)));
+
+        let invalid = content.replace("service = \"example.health\"", "service = \"super secret\"");
+        let errors = Config::parse(&invalid).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.line == Some(6) && error.message.contains("service")),
+            "{errors:?}"
+        );
+        assert!(!format!("{errors:?}").contains("super secret"));
     }
 
     #[test]

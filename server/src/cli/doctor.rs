@@ -317,6 +317,9 @@ fn monitor_hosts(config: Option<&Config>) -> (Vec<String>, bool) {
                 MonitorConfig::Udp(config) => {
                     hosts.push(config.host.clone());
                 }
+                MonitorConfig::Grpc(config) => {
+                    hosts.push(config.host.clone());
+                }
                 MonitorConfig::Icmp { host, .. } => {
                     hosts.push(host.clone());
                     icmp_required = true;
@@ -751,6 +754,25 @@ send_only = false
         .unwrap();
         let (hosts, icmp_required) = monitor_hosts(Some(&config));
         assert_eq!(hosts, vec!["udp.internal".to_string()]);
+        assert!(!format!("{hosts:?}").contains("super-secret"));
+        assert!(!icmp_required);
+    }
+
+    #[test]
+    fn grpc_hosts_are_included_without_exposing_service_names() {
+        let config = Config::parse(
+            r#"[[monitors]]
+name = "gRPC"
+type = "grpc"
+host = "grpc.internal"
+port = 50051
+service = "super-secret-service"
+tls = true
+"#,
+        )
+        .unwrap();
+        let (hosts, icmp_required) = monitor_hosts(Some(&config));
+        assert_eq!(hosts, vec!["grpc.internal".to_string()]);
         assert!(!format!("{hosts:?}").contains("super-secret"));
         assert!(!icmp_required);
     }

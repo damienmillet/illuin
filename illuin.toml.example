@@ -146,3 +146,15 @@ payload_encoding = "hex"
 send_only = true
 interval_seconds = 60
 timeout_seconds = 2
+
+# Standard gRPC health check for a named service with verified TLS.
+# Omit service or set it to "" to check overall server health.
+[[monitors]]
+name = "gRPC Health"
+type = "grpc"
+host = "grpc.example.com"
+port = 50051
+service = "example.health"
+tls = true
+interval_seconds = 60
+timeout_seconds = 2
