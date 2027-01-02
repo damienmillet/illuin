@@ -5,6 +5,22 @@ All notable changes to Illuin will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.10](https://github.com/damienmillet/illuin/compare/v0.1.9...v0.1.10) (2027-01-02)
+
+
+### Features
+
+* add gRPC health monitors ([#166](https://github.com/damienmillet/illuin/issues/166)) ([#185](https://github.com/damienmillet/illuin/issues/185)) ([ee11b7f](https://github.com/damienmillet/illuin/commit/ee11b7fa38f059de5d42f607571fedca44038778))
+* add PostgreSQL and MySQL query monitors ([#164](https://github.com/damienmillet/illuin/issues/164)) ([#183](https://github.com/damienmillet/illuin/issues/183)) ([1e33651](https://github.com/damienmillet/illuin/commit/1e336512afd7270eb0536a5767c89694b2a7a5ae))
+* add STARTTLS protocol monitors ([#163](https://github.com/damienmillet/illuin/issues/163)) ([#182](https://github.com/damienmillet/illuin/issues/182)) ([cb93fe8](https://github.com/damienmillet/illuin/commit/cb93fe86efc7eba3cb6646abb59d4b57da707e93))
+* add UDP request response monitors ([#165](https://github.com/damienmillet/illuin/issues/165)) ([#184](https://github.com/damienmillet/illuin/issues/184)) ([c33fd59](https://github.com/damienmillet/illuin/commit/c33fd59e357d0a2b066959de8d3a3d4fc35c20d1))
+
+
+### Bug Fixes
+
+* complete accessible dashboard dark mode ([#157](https://github.com/damienmillet/illuin/issues/157)) ([#161](https://github.com/damienmillet/illuin/issues/161)) ([e20d357](https://github.com/damienmillet/illuin/commit/e20d3579e9b2bb1092efece5256e52d9938cb8eb))
+* repair curl installer systemd setup ([#156](https://github.com/damienmillet/illuin/issues/156)) ([#159](https://github.com/damienmillet/illuin/issues/159)) ([b7bc34d](https://github.com/damienmillet/illuin/commit/b7bc34d802bd3509156e4974e241f214c7ebf530))
+
 ## [0.1.9](https://github.com/damienmillet/illuin/compare/v0.1.8...v0.1.9) (2027-01-01)
 
 
