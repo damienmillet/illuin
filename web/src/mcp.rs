@@ -925,6 +925,9 @@ mod tests {
                 basic_auth_user: Some("secret-user".to_string()),
                 basic_auth_password: Some("super-secret-password".to_string()),
                 headers: vec![("X-Api-Key".to_string(), "super-secret-header".to_string())],
+                version_header: None,
+                version_json_path: None,
+                expected_version: None,
             },
             interval_seconds: 60,
             timeout_seconds: 30,
@@ -975,6 +978,33 @@ mod tests {
                 assert!(config.tls);
             }
             _ => panic!("expected gRPC config"),
+        }
+    }
+
+    #[test]
+    fn http_version_monitor_definition_preserves_extractor_and_expected_version() {
+        let definition: MonitorDefinition = serde_json::from_value(json!({
+            "name": "HTTP version",
+            "type": "http",
+            "url": "https://example.com/health",
+            "version_json_path": "service.build.version",
+            "expected_version": "1.2.3"
+        }))
+        .unwrap();
+
+        let monitor = definition.into_monitor(Uuid::new_v4());
+        match monitor.config {
+            MonitorConfig::Http {
+                version_header,
+                version_json_path,
+                expected_version,
+                ..
+            } => {
+                assert_eq!(version_header, None);
+                assert_eq!(version_json_path.as_deref(), Some("service.build.version"));
+                assert_eq!(expected_version.as_deref(), Some("1.2.3"));
+            }
+            _ => panic!("expected HTTP config"),
         }
     }
 

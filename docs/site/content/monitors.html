@@ -3,7 +3,7 @@
 <table>
 <thead><tr><th>Type</th><th>Behavior and important fields</th></tr></thead>
 <tbody>
-<tr><td>HTTP/HTTPS</td><td>URL, expected status, keyword or inverted keyword, JSON path/expected value, redirect policy, optional basic auth and headers. DNS, connect, TLS, and TTFB timings are collected.</td></tr>
+<tr><td>HTTP/HTTPS</td><td>URL, expected status, keyword or inverted keyword, JSON path/expected value, redirect policy, optional basic auth and headers, and optional service-version extraction. DNS, connect, TLS, and TTFB timings are collected.</td></tr>
 <tr><td>TCP</td><td>Host, port, optional expected banner, and read timeout.</td></tr>
 <tr><td>ICMP</td><td>Host, packet count, loss-tolerance percentage, and optional jitter tolerance in milliseconds. Requires a working system <code>ping</code> and suitable privileges.</td></tr>
 <tr><td>TLS</td><td>Host, port, and warning days. Certificate chain/hostname validation fails checks; expiration can produce a degraded result before expiry.</td></tr>
@@ -17,6 +17,28 @@
 <tr><td>Push</td><td>Grace period for inbound heartbeats. Missed heartbeats create incidents; each monitor has a dedicated rotatable push token.</td></tr>
 </tbody>
 </table>
+<h2 id="http-version">HTTP service versions</h2>
+<p>HTTP monitors can optionally track a service version without a separate monitor type. Configure exactly one of <code>version_header</code> or <code>version_json_path</code>, together with a non-empty <code>expected_version</code>. Both extractors together are rejected. Neither extractor disables tracking, and <code>expected_version</code> is forbidden in that case.</p>
+<pre><code>[[monitors]]
+name = "API Version Header"
+type = "http"
+url = "https://api.example.com/health"
+version_header = "X-Service-Version"
+expected_version = "1.2.3"
+interval_seconds = 60
+timeout_seconds = 5
+
+[[monitors]]
+name = "API Version JSON"
+type = "http"
+url = "https://api.example.com/version"
+version_json_path = "service.build.version"
+expected_version = "1.2.3"
+interval_seconds = 60
+timeout_seconds = 5</code></pre>
+<p>Header names must be valid HTTP tokens. JSON paths use non-empty dot-separated object fields, and the selected value must be a string. Surrounding whitespace is trimmed and comparison is case-sensitive. This extractor is independent of the existing <code>json_path</code>/<code>json_expected</code> assertion.</p>
+<p>Transport, status, keyword, and existing JSON-assertion failures keep their ordinary precedence. Only an otherwise successful HTTP exchange is evaluated for version. An exact match is <code>Up</code>. A mismatch, missing value, empty value, malformed JSON, or non-string/invalid value produces <code>success: true</code> with <code>details.state = "degraded"</code> and cause <code>version_mismatch</code>: HTTP succeeded, but version is degraded after the configured retries. A later match restores <code>Up</code> through the existing recovery path.</p>
+<p>Details contain <code>service_version_observed</code> when available, <code>service_version_expected</code>, and <code>service_version_status</code>. Authenticated REST/MCP check responses expose them, and the dashboard renders the latest values with HTML escaping. New errors are categorical and never include response bodies or parser contents. Public status pages expose state only. Backups preserve the extractor and expected version, not observed check-detail extras. Tests use ephemeral loopback HTTP fixtures only.</p>
 <h2 id="icmp">ICMP loss and jitter</h2>
 <p>Packet-loss tolerance is evaluated independently. When <code>jitter_tolerance_ms</code> is set and at least two packets succeed, the check fails if the difference between the maximum and minimum successful RTT exceeds that threshold; equality passes. Omitting the field disables jitter enforcement, and fewer than two successful samples do not cause a jitter-specific failure.</p>
 <h2 id="starttls">STARTTLS negotiation</h2>

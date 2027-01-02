@@ -744,6 +744,88 @@ mod tests {
             .unwrap()
     }
 
+    async fn spawn_version_http_server(
+        observed_version: &'static str,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0; 1024];
+            loop {
+                let read = stream.read(&mut buffer).await.unwrap();
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let body = "super-secret-body";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nX-Service-Version: {observed_version}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+        });
+        (address, handle)
+    }
+
+    #[tokio::test]
+    async fn http_version_mismatch_is_degraded_in_rest_and_storage() {
+        let (address, server) = spawn_version_http_server("2.0.0").await;
+        let (app, storage) = test_app().await;
+        let input = format!(
+            r#"{{"name":"HTTP version","type":"http","url":"http://{address}/health","version_header":"X-Service-Version","expected_version":"1.0.0","interval_seconds":60,"timeout_seconds":2,"retries":1}}"#
+        );
+        let response = send(&app, admin_request("POST", "/api/monitors", Some(input))).await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let created = read_json(response).await;
+        assert_eq!(created["config"]["version_header"], "X-Service-Version");
+        assert_eq!(created["config"]["expected_version"], "1.0.0");
+        let id = created["id"].as_str().unwrap().to_string();
+        let monitor_id = id.parse().unwrap();
+
+        let response = send(
+            &app,
+            admin_request("POST", &format!("/api/monitors/{id}/check"), None),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let result = read_json(response).await;
+        assert_eq!(result["success"], true);
+        assert_eq!(result["cause"], "version_mismatch");
+        assert_eq!(result["details"]["state"], "degraded");
+        assert_eq!(
+            result["details"]["extra"]["service_version_status"],
+            "mismatch"
+        );
+        assert_eq!(
+            result["details"]["extra"]["service_version_observed"],
+            "2.0.0"
+        );
+        assert_eq!(
+            result["details"]["extra"]["service_version_expected"],
+            "1.0.0"
+        );
+        assert!(!result.to_string().contains("super-secret-body"));
+        assert_eq!(
+            storage.get_monitor_state(monitor_id).await.unwrap(),
+            Some(illuin_core::MonitorState::Degraded)
+        );
+        let incidents = storage.list_ongoing_incidents().await.unwrap();
+        assert_eq!(incidents.len(), 1);
+        assert_eq!(incidents[0].cause, IncidentCause::VersionMismatch);
+        assert_eq!(incidents[0].state, illuin_core::MonitorState::Degraded);
+        let checks = storage.get_checks(monitor_id, 1).await.unwrap();
+        assert_eq!(checks[0].cause, Some(IncidentCause::VersionMismatch));
+        server.await.unwrap();
+    }
+
     #[tokio::test]
     async fn push_monitor_http_lifecycle_protects_tokens() {
         let (app, storage) = test_app().await;

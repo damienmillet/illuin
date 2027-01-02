@@ -23,7 +23,7 @@ use hyper_util::{
     },
     rt::{TokioExecutor, TokioIo},
 };
-use illuin_core::{CheckDetails, CheckResult, IncidentCause, Monitor, MonitorConfig};
+use illuin_core::{CheckDetails, CheckResult, IncidentCause, Monitor, MonitorConfig, MonitorState};
 use percent_encoding::percent_decode_str;
 use rustls::{pki_types::ServerName, ClientConfig, RootCertStore};
 use std::{
@@ -186,6 +186,9 @@ impl Checker for HttpChecker {
             basic_auth_user,
             basic_auth_password,
             headers,
+            version_header,
+            version_json_path,
+            expected_version,
         ) = match &monitor.config {
             MonitorConfig::Http {
                 url,
@@ -198,6 +201,9 @@ impl Checker for HttpChecker {
                 basic_auth_user,
                 basic_auth_password,
                 headers,
+                version_header,
+                version_json_path,
+                expected_version,
             } => (
                 url,
                 expected_status,
@@ -209,9 +215,25 @@ impl Checker for HttpChecker {
                 basic_auth_user,
                 basic_auth_password,
                 headers,
+                version_header,
+                version_json_path,
+                expected_version,
             ),
             _ => anyhow::bail!("Invalid config type for HTTP checker"),
         };
+
+        if !matches!(
+            (version_header, version_json_path, expected_version),
+            (None, None, None) | (Some(_), None, Some(_)) | (None, Some(_), Some(_))
+        ) {
+            return Ok(CheckResult::failure(
+                monitor.id,
+                0,
+                "invalid HTTP version configuration".to_string(),
+                IncidentCause::Unknown,
+                CheckDetails::default(),
+            ));
+        }
 
         let timings = Arc::new(Mutex::new(TimingState::default()));
         let mut client = self.build_client(timings.clone());
@@ -279,6 +301,22 @@ impl Checker for HttpChecker {
                 details,
             ));
         }
+
+        let version_header_value = match version_header {
+            Some(name) => match HeaderName::try_from(name) {
+                Ok(name) => Some(response.headers().get(name).cloned()),
+                Err(_) => {
+                    return Ok(CheckResult::failure(
+                        monitor.id,
+                        latency,
+                        "invalid HTTP version configuration".to_string(),
+                        IncidentCause::Unknown,
+                        details,
+                    ));
+                }
+            },
+            None => None,
+        };
 
         let body = match tokio::time::timeout_at(deadline, response.into_body().collect()).await {
             Ok(Ok(body)) => String::from_utf8_lossy(&body.to_bytes()).into_owned(),
@@ -353,8 +391,166 @@ impl Checker for HttpChecker {
             }
         }
 
+        if let Some(expected) = expected_version {
+            let expected = expected.trim();
+            match extract_service_version(
+                version_header.is_some(),
+                version_header_value,
+                version_json_path.as_deref(),
+                &body,
+            ) {
+                VersionExtraction::Observed(observed) if observed == expected => {
+                    return Ok(service_version_result(
+                        monitor,
+                        latency,
+                        details,
+                        expected,
+                        "match",
+                        Some(&observed),
+                        None,
+                    ));
+                }
+                VersionExtraction::Observed(observed) => {
+                    return Ok(service_version_result(
+                        monitor,
+                        latency,
+                        details,
+                        expected,
+                        "mismatch",
+                        Some(&observed),
+                        Some("Service version mismatch"),
+                    ));
+                }
+                VersionExtraction::Missing => {
+                    return Ok(service_version_result(
+                        monitor,
+                        latency,
+                        details,
+                        expected,
+                        "missing",
+                        None,
+                        Some("Service version data is missing"),
+                    ));
+                }
+                VersionExtraction::Empty => {
+                    return Ok(service_version_result(
+                        monitor,
+                        latency,
+                        details,
+                        expected,
+                        "empty",
+                        Some(""),
+                        Some("Service version is empty"),
+                    ));
+                }
+                VersionExtraction::Malformed => {
+                    return Ok(service_version_result(
+                        monitor,
+                        latency,
+                        details,
+                        expected,
+                        "malformed",
+                        None,
+                        Some("Service version JSON is malformed"),
+                    ));
+                }
+                VersionExtraction::Invalid => {
+                    return Ok(service_version_result(
+                        monitor,
+                        latency,
+                        details,
+                        expected,
+                        "invalid",
+                        None,
+                        Some("Service version data is invalid"),
+                    ));
+                }
+            }
+        }
+
         Ok(CheckResult::success(monitor.id, latency, details))
     }
+}
+
+enum VersionExtraction {
+    Observed(String),
+    Missing,
+    Empty,
+    Malformed,
+    Invalid,
+}
+
+fn extract_service_version(
+    header_configured: bool,
+    header_value: Option<Option<HeaderValue>>,
+    json_path: Option<&str>,
+    body: &str,
+) -> VersionExtraction {
+    if header_configured {
+        return match header_value.flatten() {
+            None => VersionExtraction::Missing,
+            Some(value) => match value.to_str() {
+                Ok(value) if value.trim().is_empty() => VersionExtraction::Empty,
+                Ok(value) => VersionExtraction::Observed(value.trim().to_string()),
+                Err(_) => VersionExtraction::Invalid,
+            },
+        };
+    }
+
+    let Some(path) = json_path else {
+        return VersionExtraction::Invalid;
+    };
+    let json: serde_json::Value = match serde_json::from_str(body) {
+        Ok(json) => json,
+        Err(_) => return VersionExtraction::Malformed,
+    };
+    match get_json_path(&json, path) {
+        None => VersionExtraction::Missing,
+        Some(serde_json::Value::String(value)) if value.trim().is_empty() => {
+            VersionExtraction::Empty
+        }
+        Some(serde_json::Value::String(value)) => {
+            VersionExtraction::Observed(value.trim().to_string())
+        }
+        Some(_) => VersionExtraction::Invalid,
+    }
+}
+
+fn service_version_result(
+    monitor: &Monitor,
+    latency_ms: u64,
+    mut details: CheckDetails,
+    expected: &str,
+    status: &str,
+    observed: Option<&str>,
+    error: Option<&str>,
+) -> CheckResult {
+    details
+        .extra
+        .insert("service_version_expected".to_string(), expected.to_string());
+    details
+        .extra
+        .insert("service_version_status".to_string(), status.to_string());
+    if let Some(observed) = observed {
+        details
+            .extra
+            .insert("service_version_observed".to_string(), observed.to_string());
+    }
+    if let Some(error) = error {
+        return CheckResult {
+            monitor_id: monitor.id,
+            timestamp: jiff::Timestamp::now(),
+            success: true,
+            latency_ms,
+            error: Some(error.to_string()),
+            cause: Some(IncidentCause::VersionMismatch),
+            details: CheckDetails {
+                state: Some(MonitorState::Degraded),
+                ..details
+            },
+        };
+    }
+    CheckResult::success(monitor.id, latency_ms, details)
 }
 
 #[derive(Default)]
@@ -771,6 +967,9 @@ mod tests {
                 basic_auth_user: None,
                 basic_auth_password: None,
                 headers: Vec::new(),
+                version_header: None,
+                version_json_path: None,
+                expected_version: None,
             },
             interval_seconds: 60,
             timeout_seconds: 2,
@@ -787,6 +986,43 @@ mod tests {
             body.len()
         )
         .into_bytes()
+    }
+
+    fn version_monitor(
+        url: String,
+        version_header: Option<&str>,
+        version_json_path: Option<&str>,
+        expected_version: Option<&str>,
+    ) -> Monitor {
+        let mut monitor = monitor(url);
+        let MonitorConfig::Http {
+            version_header: header,
+            version_json_path: path,
+            expected_version: expected,
+            ..
+        } = &mut monitor.config
+        else {
+            unreachable!();
+        };
+        *header = version_header.map(str::to_string);
+        *path = version_json_path.map(str::to_string);
+        *expected = expected_version.map(str::to_string);
+        monitor
+    }
+
+    fn version_response(status: &str, body: &str, version: Option<&str>) -> Vec<u8> {
+        let header = version
+            .map(|value| format!("X-Service-Version: {value}\r\n"))
+            .unwrap_or_default();
+        format!(
+            "HTTP/1.1 {status}\r\n{header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    fn version_detail<'a>(result: &'a CheckResult, key: &str) -> Option<&'a str> {
+        result.details.extra.get(key).map(String::as_str)
     }
 
     async fn read_request<S>(stream: &mut S) -> Vec<u8>
@@ -927,6 +1163,219 @@ mod tests {
         assert!(result.details.tls_ms.unwrap() >= 90);
         assert!(result.details.ttfb_ms.unwrap() >= 90);
         assert!(result.latency_ms >= result.details.ttfb_ms.unwrap());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn http_version_header_match_and_mismatch_preserve_http_results() {
+        let (address, _request, server) = spawn_http_server(
+            version_response("200 OK", "ok", Some("1.2.3")),
+            Duration::ZERO,
+        )
+        .await;
+        let result = HttpChecker::new()
+            .check(&version_monitor(
+                format!("http://{address}/health"),
+                Some("X-Service-Version"),
+                None,
+                Some("1.2.3"),
+            ))
+            .await
+            .unwrap();
+        assert!(result.success, "{:?}", result.error);
+        assert_eq!(result.details.state, None);
+        assert_eq!(result.cause, None);
+        assert_eq!(
+            version_detail(&result, "service_version_status"),
+            Some("match")
+        );
+        assert_eq!(
+            version_detail(&result, "service_version_observed"),
+            Some("1.2.3")
+        );
+        assert_eq!(
+            version_detail(&result, "service_version_expected"),
+            Some("1.2.3")
+        );
+        assert!(result.details.connect_ms.is_some());
+        server.await.unwrap();
+
+        let (address, _request, server) = spawn_http_server(
+            version_response("200 OK", "super-secret-body", Some("2.0.0")),
+            Duration::ZERO,
+        )
+        .await;
+        let result = HttpChecker::new()
+            .check(&version_monitor(
+                format!("http://{address}/health"),
+                Some("X-Service-Version"),
+                None,
+                Some("1.2.3"),
+            ))
+            .await
+            .unwrap();
+        assert!(result.success, "{:?}", result.error);
+        assert_eq!(
+            result.details.state,
+            Some(illuin_core::MonitorState::Degraded)
+        );
+        assert_eq!(result.cause, Some(IncidentCause::VersionMismatch));
+        assert_eq!(
+            version_detail(&result, "service_version_status"),
+            Some("mismatch")
+        );
+        assert_eq!(
+            version_detail(&result, "service_version_observed"),
+            Some("2.0.0")
+        );
+        assert!(!result.error.unwrap().contains("super-secret-body"));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn http_version_header_missing_empty_and_invalid_values_are_degraded() {
+        for (header, expected_status, expected_observed) in
+            [(None, "missing", None), (Some(" "), "empty", Some(""))]
+        {
+            let (address, _request, server) = spawn_http_server(
+                version_response("200 OK", "super-secret-body", header),
+                Duration::ZERO,
+            )
+            .await;
+            let result = HttpChecker::new()
+                .check(&version_monitor(
+                    format!("http://{address}/health"),
+                    Some("X-Service-Version"),
+                    None,
+                    Some("1.2.3"),
+                ))
+                .await
+                .unwrap();
+            assert!(result.success, "{:?}", result.error);
+            assert_eq!(
+                result.details.state,
+                Some(illuin_core::MonitorState::Degraded)
+            );
+            assert_eq!(result.cause, Some(IncidentCause::VersionMismatch));
+            assert_eq!(
+                version_detail(&result, "service_version_status"),
+                Some(expected_status)
+            );
+            assert_eq!(
+                version_detail(&result, "service_version_observed"),
+                expected_observed
+            );
+            assert!(!result.error.unwrap().contains("super-secret-body"));
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn http_version_nested_json_handles_match_mismatch_and_bad_data() {
+        for (body, expected, expected_status, expected_observed) in [
+            (
+                r#"{"service":{"build":{"version":"2.3.4"}}}"#,
+                "2.3.4",
+                "match",
+                Some("2.3.4"),
+            ),
+            (
+                r#"{"service":{"build":{"version":"2.3.4"}},"secret":"super-secret-body"}"#,
+                "9.0.0",
+                "mismatch",
+                Some("2.3.4"),
+            ),
+            (r#"{"service":{"build":{}}}"#, "2.3.4", "missing", None),
+            ("{not-json-super-secret-body", "2.3.4", "malformed", None),
+            (
+                r#"{"service":{"build":{"version":42}}}"#,
+                "2.3.4",
+                "invalid",
+                None,
+            ),
+            (
+                r#"{"service":{"build":{"version":" "}}}"#,
+                "2.3.4",
+                "empty",
+                Some(""),
+            ),
+        ] {
+            let (address, _request, server) =
+                spawn_http_server(response("200 OK", body), Duration::ZERO).await;
+            let result = HttpChecker::new()
+                .check(&version_monitor(
+                    format!("http://{address}/health"),
+                    None,
+                    Some("service.build.version"),
+                    Some(expected),
+                ))
+                .await
+                .unwrap();
+            assert!(result.success, "{:?}", result.error);
+            assert_eq!(
+                version_detail(&result, "service_version_status"),
+                Some(expected_status)
+            );
+            assert_eq!(
+                version_detail(&result, "service_version_observed"),
+                expected_observed
+            );
+            if expected_status == "match" {
+                assert_eq!(result.details.state, None);
+                assert_eq!(result.cause, None);
+            } else {
+                assert_eq!(
+                    result.details.state,
+                    Some(illuin_core::MonitorState::Degraded)
+                );
+                assert_eq!(result.cause, Some(IncidentCause::VersionMismatch));
+                assert!(!result.error.unwrap().contains("super-secret-body"));
+            }
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn http_version_failures_are_preceded_by_ordinary_http_failures() {
+        let (address, _request, server) = spawn_http_server(
+            version_response(
+                "503 Service Unavailable",
+                "super-secret-body",
+                Some("2.0.0"),
+            ),
+            Duration::ZERO,
+        )
+        .await;
+        let result = HttpChecker::new()
+            .check(&version_monitor(
+                format!("http://{address}/health"),
+                Some("X-Service-Version"),
+                None,
+                Some("1.2.3"),
+            ))
+            .await
+            .unwrap();
+        assert!(!result.success);
+        assert_eq!(result.cause, Some(IncidentCause::HttpCode));
+        assert_eq!(result.details.state, None);
+        assert_eq!(version_detail(&result, "service_version_status"), None);
+        server.await.unwrap();
+
+        let (address, _request, server) = spawn_http_server(
+            response(
+                "200 OK",
+                r#"{"version":"9.0.0","secret":"super-secret-body"}"#,
+            ),
+            Duration::ZERO,
+        )
+        .await;
+        let result = HttpChecker::new()
+            .check(&monitor(format!("http://{address}/health")))
+            .await
+            .unwrap();
+        assert!(result.success, "{:?}", result.error);
+        assert_eq!(version_detail(&result, "service_version_status"), None);
+        assert_eq!(version_detail(&result, "service_version_observed"), None);
         server.await.unwrap();
     }
 

@@ -36,6 +36,26 @@ json_path = "slideshow.title"
 json_expected = "Sample Slide Show"
 interval_seconds = 30
 
+# HTTP service version from an explicit response header
+[[monitors]]
+name = "API Version Header"
+type = "http"
+url = "https://api.example.com/health"
+version_header = "X-Service-Version"
+expected_version = "1.2.3"
+interval_seconds = 60
+timeout_seconds = 5
+
+# HTTP service version from an explicit nested JSON string field
+[[monitors]]
+name = "API Version JSON"
+type = "http"
+url = "https://api.example.com/version"
+version_json_path = "service.build.version"
+expected_version = "1.2.3"
+interval_seconds = 60
+timeout_seconds = 5
+
 # TCP monitor
 [[monitors]]
 name = "HTTP Port Check"
