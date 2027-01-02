@@ -214,6 +214,8 @@ fn reject_excluded_fields(value: &Value) -> anyhow::Result<()> {
         "basic_auth_user",
         "basic_auth_password",
         "headers",
+        "payload",
+        "expected_response",
         "token",
         "token_hash",
         "api_tokens",
@@ -541,6 +543,11 @@ impl BackupMonitorConfig {
             },
             MonitorConfig::Postgres(config) => Self::Postgres(config.clone()),
             MonitorConfig::Mysql(config) => Self::Mysql(config.clone()),
+            MonitorConfig::Udp(_) => {
+                return Err(invalid_data(
+                    "UDP monitors are excluded from secret-free JSON backups because payloads may contain credentials; use a protected SQLite file copy",
+                ));
+            }
             MonitorConfig::Dns {
                 host,
                 record_type,
@@ -1629,6 +1636,44 @@ mod tests {
             exported.monitors[0].config,
             BackupMonitorConfig::StartTls { .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn udp_payloads_are_rejected_from_secret_free_backups_without_echo() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        storage.migrate().await.unwrap();
+        let monitor = Monitor {
+            id: id(MONITOR_ID),
+            name: "UDP health".to_string(),
+            monitor_type: MonitorType::Udp,
+            config: MonitorConfig::Udp(illuin_core::UdpMonitorConfig {
+                host: "127.0.0.1".to_string(),
+                port: 9000,
+                payload: "super-secret-payload".to_string(),
+                payload_encoding: illuin_core::UdpEncoding::Text,
+                expected_response: Some("super-secret-response".to_string()),
+                response_encoding: illuin_core::UdpEncoding::Text,
+                max_response_bytes: 1024,
+                send_only: false,
+            }),
+            interval_seconds: 60,
+            timeout_seconds: 2,
+            retries: 1,
+            enabled: true,
+            group: None,
+            tags: Vec::new(),
+        };
+        storage.create_monitor(&monitor).await.unwrap();
+        let error = storage.export_backup().await.unwrap_err();
+        assert!(error.to_string().contains("UDP monitors are excluded"));
+        assert!(!format!("{error:?}").contains("super-secret"));
+
+        let error = Backup::from_json(r#"{"payload":"super-secret"}"#).unwrap_err();
+        assert!(error.to_string().contains("payload"));
+        assert!(!error.to_string().contains("super-secret"));
+        let error = Backup::from_json(r#"{"expected_response":"super-secret"}"#).unwrap_err();
+        assert!(error.to_string().contains("expected_response"));
+        assert!(!error.to_string().contains("super-secret"));
     }
 
     #[tokio::test]

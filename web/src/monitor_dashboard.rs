@@ -13,13 +13,13 @@ use axum::{
 };
 use illuin_core::{
     DnsRecordType, Monitor, MonitorConfig, MonitorState, MonitorType, SqlMonitorConfig,
-    StartTlsProtocol,
+    StartTlsProtocol, UdpEncoding, UdpMonitorConfig,
 };
 use serde::Deserialize;
 use std::collections::HashMap;
 use uuid::Uuid;
 
-const SUPPORTED_TYPES: [MonitorType; 9] = [
+const SUPPORTED_TYPES: [MonitorType; 10] = [
     MonitorType::Http,
     MonitorType::Tcp,
     MonitorType::Icmp,
@@ -27,6 +27,7 @@ const SUPPORTED_TYPES: [MonitorType; 9] = [
     MonitorType::StartTls,
     MonitorType::Postgres,
     MonitorType::Mysql,
+    MonitorType::Udp,
     MonitorType::Dns,
     MonitorType::Push,
 ];
@@ -153,6 +154,15 @@ impl FormValues {
                 values.insert("username", "");
                 values.insert("password_env", "");
             }
+            MonitorType::Udp => {
+                values.insert("host", "");
+                values.insert("port", "9000");
+                values.insert("payload", "");
+                values.insert("payload_encoding", "text");
+                values.insert("expected_response", "");
+                values.insert("response_encoding", "text");
+                values.insert("max_response_bytes", "1024");
+            }
             MonitorType::Dns => {
                 values.insert("host", "");
                 values.insert("record_type", "A");
@@ -275,6 +285,18 @@ impl FormValues {
                 values.insert("password_env", "");
                 if config.tls {
                     values.insert("tls", "on");
+                }
+            }
+            MonitorConfig::Udp(config) => {
+                values.insert("host", config.host.clone());
+                values.insert("port", config.port.to_string());
+                values.insert("payload", "");
+                values.insert("payload_encoding", config.payload_encoding.as_str());
+                values.insert("expected_response", "");
+                values.insert("response_encoding", config.response_encoding.as_str());
+                values.insert("max_response_bytes", config.max_response_bytes.to_string());
+                if config.send_only {
+                    values.insert("send_only", "on");
                 }
             }
             MonitorConfig::Dns {
@@ -465,6 +487,42 @@ fn build_config(
             } else {
                 Ok(MonitorConfig::Mysql(config))
             }
+        }
+        MonitorType::Udp => {
+            let previous = existing.and_then(|monitor| match &monitor.config {
+                MonitorConfig::Udp(config) => Some(config),
+                _ => None,
+            });
+            let payload = values
+                .optional("payload")
+                .or_else(|| previous.map(|config| config.payload.clone()))
+                .ok_or_else(|| "payload is required".to_string())?;
+            let send_only = values.checked("send_only");
+            let submitted_response = values.optional("expected_response");
+            if send_only && submitted_response.is_some() {
+                return Err("expected_response must be blank when send_only is true".to_string());
+            }
+            let expected_response = if send_only {
+                None
+            } else {
+                Some(
+                    submitted_response
+                        .or_else(|| previous.and_then(|config| config.expected_response.clone()))
+                        .ok_or_else(|| "expected_response is required".to_string())?,
+                )
+            };
+            let payload_encoding: UdpEncoding = values.get("payload_encoding").parse()?;
+            let response_encoding: UdpEncoding = values.get("response_encoding").parse()?;
+            Ok(MonitorConfig::Udp(UdpMonitorConfig {
+                host: values.required("host")?,
+                port: values.parse_or("port", 9000)?,
+                payload,
+                payload_encoding,
+                expected_response,
+                response_encoding,
+                max_response_bytes: values.parse_or("max_response_bytes", 1024)?,
+                send_only,
+            }))
         }
         MonitorType::Dns => {
             let record_type = match values.get("record_type") {
@@ -725,6 +783,44 @@ fn config_fields(monitor_type: MonitorType, values: &FormValues, is_edit: bool) 
             ),
             checkbox("Require verified TLS", "tls", values.checked("tls"))
         ),
+        MonitorType::Udp => format!(
+            "<h2>UDP</h2>{}{}{}{}{}{}{}{}{}",
+            input("Host", "host", values.get("host"), "text"),
+            input("Port", "port", values.get("port"), "number"),
+            password_input("Payload (blank preserves on edit)", "payload"),
+            input(
+                "Payload encoding: text or hex",
+                "payload_encoding",
+                values.get("payload_encoding"),
+                "text"
+            ),
+            password_input(
+                "Expected response (blank preserves on edit)",
+                "expected_response"
+            ),
+            input(
+                "Response encoding: text or hex",
+                "response_encoding",
+                values.get("response_encoding"),
+                "text"
+            ),
+            input(
+                "Maximum response bytes",
+                "max_response_bytes",
+                values.get("max_response_bytes"),
+                "number"
+            ),
+            checkbox(
+                "Send only; do not wait for a response",
+                "send_only",
+                values.checked("send_only")
+            ),
+            if is_edit {
+                "<p>UDP payloads and expected responses are never displayed. Blank fields preserve their existing values.</p>".to_string()
+            } else {
+                String::new()
+            }
+        ),
         MonitorType::Dns => format!(
             "<h2>DNS</h2>{}{}{}{}",
             input("Host", "host", values.get("host"), "text"),
@@ -801,6 +897,13 @@ fn render_form(
         }
         safe_values.insert("username", "");
         safe_values.insert("password_env", "");
+    }
+    if monitor_type == MonitorType::Udp {
+        if !host_safe_to_display(safe_values.get("host")) {
+            safe_values.insert("host", "");
+        }
+        safe_values.insert("payload", "");
+        safe_values.insert("expected_response", "");
     }
     let content = format!(
         "{}{}<form method=\"post\" action=\"{}\"><input type=\"hidden\" name=\"type\" value=\"{}\">{}{}{}{}{}{}{}{}<div class=\"actions\"><button type=\"submit\">{}</button><a href=\"/\">Cancel</a></div></form>",
@@ -1245,6 +1348,17 @@ mod tests {
                     ("tls", "on"),
                 ]);
             }
+            "udp" => {
+                fields.extend([
+                    ("host", "127.0.0.1"),
+                    ("port", "9000"),
+                    ("payload", "udp-payload-secret"),
+                    ("payload_encoding", "text"),
+                    ("expected_response", "udp-response-secret"),
+                    ("response_encoding", "text"),
+                    ("max_response_bytes", "1024"),
+                ]);
+            }
             "dns" => {
                 fields.extend([
                     ("host", "example.com"),
@@ -1285,7 +1399,7 @@ mod tests {
     async fn all_supported_types_can_be_created() {
         let (state, storage) = test_state().await;
         for monitor_type in [
-            "http", "tcp", "icmp", "tls", "starttls", "postgres", "mysql", "dns", "push",
+            "http", "tcp", "icmp", "tls", "starttls", "postgres", "mysql", "udp", "dns", "push",
         ] {
             let response = send(
                 &state,
@@ -1307,7 +1421,7 @@ mod tests {
         }
 
         let monitors = storage.list_monitors().await.unwrap();
-        assert_eq!(monitors.len(), 9);
+        assert_eq!(monitors.len(), 10);
         for monitor_type in SUPPORTED_TYPES {
             assert!(monitors
                 .iter()
@@ -1428,6 +1542,123 @@ mod tests {
                 }
                 _ => unreachable!(),
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn udp_edits_preserve_payloads_without_displaying_them() {
+        let (state, storage) = test_state().await;
+        let admin = create_session(&storage, "admin", UserRole::Admin, "admin-token").await;
+        let response = send(
+            &state,
+            request(
+                Method::POST,
+                "/monitors",
+                create_body("udp", "UDP monitor"),
+                Some(&admin),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let monitor = storage
+            .list_monitors()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|monitor| monitor.name == "UDP monitor")
+            .unwrap();
+        let id = monitor.id;
+
+        let response = send(
+            &state,
+            request(
+                Method::GET,
+                &format!("/monitors/{id}/edit"),
+                String::new(),
+                Some(&admin),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response_body(response).await;
+        assert!(!body.contains("udp-payload-secret"));
+        assert!(!body.contains("udp-response-secret"));
+
+        let update = form(&[
+            ("type", "udp"),
+            ("name", "Updated UDP"),
+            ("interval_seconds", "60"),
+            ("timeout_seconds", "2"),
+            ("retries", "3"),
+            ("enabled", "on"),
+            ("host", "127.0.0.1"),
+            ("port", "9000"),
+            ("payload", ""),
+            ("payload_encoding", "text"),
+            ("expected_response", ""),
+            ("response_encoding", "text"),
+            ("max_response_bytes", "1024"),
+        ]);
+        let response = send(
+            &state,
+            request(
+                Method::POST,
+                &format!("/monitors/{id}/edit"),
+                update,
+                Some(&admin),
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let updated = storage.get_monitor(id).await.unwrap().unwrap();
+        match updated.config {
+            MonitorConfig::Udp(config) => {
+                assert_eq!(config.payload, "udp-payload-secret");
+                assert_eq!(
+                    config.expected_response.as_deref(),
+                    Some("udp-response-secret")
+                );
+                assert!(!config.send_only);
+            }
+            _ => unreachable!(),
+        }
+
+        let send_only = form(&[
+            ("type", "udp"),
+            ("name", "UDP send only"),
+            ("interval_seconds", "60"),
+            ("timeout_seconds", "2"),
+            ("retries", "3"),
+            ("enabled", "on"),
+            ("host", "127.0.0.1"),
+            ("port", "9000"),
+            ("payload", "new-udp-secret"),
+            ("payload_encoding", "text"),
+            ("expected_response", ""),
+            ("response_encoding", "text"),
+            ("max_response_bytes", "1024"),
+            ("send_only", "on"),
+        ]);
+        let response = send(
+            &state,
+            request(Method::POST, "/monitors", send_only, Some(&admin)),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        let created = storage
+            .list_monitors()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|monitor| monitor.name == "UDP send only")
+            .unwrap();
+        match created.config {
+            MonitorConfig::Udp(config) => {
+                assert_eq!(config.payload, "new-udp-secret");
+                assert_eq!(config.expected_response, None);
+                assert!(config.send_only);
+            }
+            _ => unreachable!(),
         }
     }
 

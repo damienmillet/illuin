@@ -16,6 +16,7 @@ illuin backup restore --config /etc/illuin/illuin.toml \
   <li>Raw check errors, check-detail extras, and incident messages are omitted because they can contain secrets.</li>
   <li>HTTP basic auth and all headers are omitted. URLs lose userinfo, query strings, and fragments; credential-bearing restore URLs are rejected.</li>
   <li>PostgreSQL/MySQL host, database, username, TLS flag, and <code>password_env</code> variable name are preserved. Password values are never stored or exported; restore the referenced environment variables.</li>
+  <li>UDP monitors are refused during JSON export because payloads and expected responses can contain credentials. Restore rejects <code>payload</code> and <code>expected_response</code>. Use a protected stopped-service SQLite file copy for UDP recovery.</li>
   <li>TOML is not rewritten. Notification-channel definitions and their secrets must be copied or reconfigured separately.</li>
 </ul>
 <p>Restored monitor configuration remains valid, but required HTTP credentials and headers must be supplied again, and SQL <code>password_env</code> variables must be present in the service environment. Push tokens and scoped API tokens must be rotated or recreated.</p>

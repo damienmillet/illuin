@@ -121,6 +121,7 @@ impl MonitorEntry {
             MonitorConfig::StartTls { .. } => MonitorType::StartTls,
             MonitorConfig::Postgres(_) => MonitorType::Postgres,
             MonitorConfig::Mysql(_) => MonitorType::Mysql,
+            MonitorConfig::Udp(_) => MonitorType::Udp,
             MonitorConfig::Dns { .. } => MonitorType::Dns,
             MonitorConfig::Push { .. } => MonitorType::Push,
         };
@@ -1019,6 +1020,43 @@ timeout_seconds = 5
         assert!(errors
             .iter()
             .any(|error| { error.line == Some(5) && error.message.contains("STARTTLS port") }));
+    }
+
+    #[test]
+    fn test_parse_udp_monitors_and_reject_invalid_payloads_without_echo() {
+        let content = r#"[[monitors]]
+name = "UDP health"
+type = "udp"
+host = "127.0.0.1"
+port = 9000
+payload = "4869"
+payload_encoding = "hex"
+expected_response = "4f4b"
+response_encoding = "hex"
+send_only = false
+max_response_bytes = 1024
+interval_seconds = 60
+timeout_seconds = 2
+"#;
+        let config = Config::parse(content).expect("UDP config should parse");
+        let monitor = config.monitors[0].to_monitor();
+        assert_eq!(monitor.monitor_type, MonitorType::Udp);
+        assert!(matches!(monitor.config, MonitorConfig::Udp(_)));
+
+        let invalid = content.replace("payload = \"4869\"", "payload = \"super-secret\"");
+        let errors = Config::parse(&invalid).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.line == Some(6) && error.message.contains("payload")),
+            "{errors:?}"
+        );
+        assert!(!format!("{errors:?}").contains("super-secret"));
+
+        let ambiguous = content.replace("expected_response = \"4f4b\"\n", "");
+        assert!(Config::parse(&ambiguous).is_err());
+        let contradictory = content.replace("send_only = false", "send_only = true");
+        assert!(Config::parse(&contradictory).is_err());
     }
 
     #[test]
