@@ -191,6 +191,7 @@ pub enum IncidentCause {
     BannerMismatch,
     PacketLoss,
     Jitter,
+    ResponseMismatch,
     Unknown,
 }
 
@@ -207,6 +208,7 @@ impl fmt::Display for IncidentCause {
             IncidentCause::BannerMismatch => write!(f, "banner_mismatch"),
             IncidentCause::PacketLoss => write!(f, "packet_loss"),
             IncidentCause::Jitter => write!(f, "jitter"),
+            IncidentCause::ResponseMismatch => write!(f, "response_mismatch"),
             IncidentCause::Unknown => write!(f, "unknown"),
         }
     }
@@ -524,6 +526,65 @@ impl Monitor {
                     ));
                 }
             }
+            MonitorConfig::Udp(config) => {
+                if config.host.trim().is_empty() {
+                    errors.push(FieldError::new("host", "UDP host cannot be empty"));
+                }
+                if config.host.contains("://")
+                    || config.host.contains('@')
+                    || config.host.chars().any(char::is_whitespace)
+                {
+                    errors.push(FieldError::new(
+                        "host",
+                        "UDP host must be a hostname or IP address without a scheme, userinfo, or whitespace",
+                    ));
+                }
+                if config.port == 0 {
+                    errors.push(FieldError::new("port", "UDP port cannot be 0"));
+                }
+                if config.payload.is_empty() {
+                    errors.push(FieldError::new("payload", "UDP payload cannot be empty"));
+                }
+                if config.expected_response.as_deref() == Some("") {
+                    errors.push(FieldError::new(
+                        "expected_response",
+                        "UDP expected_response cannot be empty",
+                    ));
+                }
+                if config.max_response_bytes == 0 || config.max_response_bytes > 65_507 {
+                    errors.push(FieldError::new(
+                        "max_response_bytes",
+                        "UDP max_response_bytes must be between 1 and 65507",
+                    ));
+                }
+                match (config.send_only, &config.expected_response) {
+                    (true, Some(_)) => errors.push(FieldError::new(
+                        "expected_response",
+                        "UDP expected_response must be omitted when send_only is true",
+                    )),
+                    (false, None) => errors.push(FieldError::new(
+                        "expected_response",
+                        "UDP expected_response is required when send_only is false",
+                    )),
+                    _ => {}
+                }
+                if config.payload_encoding.decode(&config.payload).is_err() {
+                    errors.push(FieldError::new(
+                        "payload",
+                        "UDP payload must be contiguous even-length hexadecimal without separators",
+                    ));
+                }
+                if config
+                    .expected_response
+                    .as_deref()
+                    .is_some_and(|response| config.response_encoding.decode(response).is_err())
+                {
+                    errors.push(FieldError::new(
+                        "expected_response",
+                        "UDP expected_response must be contiguous even-length hexadecimal without separators",
+                    ));
+                }
+            }
             MonitorConfig::Dns {
                 host,
                 record_type,
@@ -626,6 +687,95 @@ pub struct SqlMonitorConfig {
     pub tls: bool,
 }
 
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UdpEncoding {
+    #[default]
+    Text,
+    Hex,
+}
+
+impl UdpEncoding {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Hex => "hex",
+        }
+    }
+
+    pub fn decode(self, value: &str) -> Result<Vec<u8>, &'static str> {
+        match self {
+            Self::Text => Ok(value.as_bytes().to_vec()),
+            Self::Hex => {
+                if value.len() % 2 != 0 {
+                    return Err("hex value must contain an even number of digits");
+                }
+                value
+                    .as_bytes()
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|pair| {
+                        let high = hex_nibble(pair[0])
+                            .ok_or("hex value contains a non-hexadecimal digit")?;
+                        let low = hex_nibble(pair[1])
+                            .ok_or("hex value contains a non-hexadecimal digit")?;
+                        Ok((high << 4) | low)
+                    })
+                    .collect()
+            }
+        }
+    }
+}
+
+impl fmt::Display for UdpEncoding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for UdpEncoding {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "text" => Ok(Self::Text),
+            "hex" => Ok(Self::Hex),
+            _ => Err("UDP encoding must be text or hex".to_string()),
+        }
+    }
+}
+
+fn hex_nibble(value: u8) -> Option<u8> {
+    match value {
+        b'0'..=b'9' => Some(value - b'0'),
+        b'a'..=b'f' => Some(value - b'a' + 10),
+        b'A'..=b'F' => Some(value - b'A' + 10),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct UdpMonitorConfig {
+    pub host: String,
+    pub port: u16,
+    pub payload: String,
+    #[serde(default)]
+    pub payload_encoding: UdpEncoding,
+    pub expected_response: Option<String>,
+    #[serde(default)]
+    pub response_encoding: UdpEncoding,
+    #[serde(default = "default_udp_max_response_bytes")]
+    pub max_response_bytes: u16,
+    #[serde(default)]
+    pub send_only: bool,
+}
+
+fn default_udp_max_response_bytes() -> u16 {
+    1024
+}
+
 /// Monitor-type-specific configuration.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -678,6 +828,7 @@ pub enum MonitorConfig {
     },
     Postgres(SqlMonitorConfig),
     Mysql(SqlMonitorConfig),
+    Udp(UdpMonitorConfig),
     Dns {
         host: String,
         record_type: DnsRecordType,
@@ -1270,6 +1421,10 @@ mod tests {
             "connection_refused"
         );
         assert_eq!(IncidentCause::Jitter.to_string(), "jitter");
+        assert_eq!(
+            IncidentCause::ResponseMismatch.to_string(),
+            "response_mismatch"
+        );
     }
 
     #[test]
@@ -1719,6 +1874,134 @@ mod tests {
                 input.replace("\"tls\":true", "\"tls\":true,\"password\":\"secret-value\"");
             let error = serde_json::from_str::<MonitorConfig>(&with_password).unwrap_err();
             assert!(!error.to_string().contains("secret-value"));
+        }
+    }
+
+    fn udp_config() -> UdpMonitorConfig {
+        UdpMonitorConfig {
+            host: "127.0.0.1".to_string(),
+            port: 9000,
+            payload: "4869".to_string(),
+            payload_encoding: UdpEncoding::Hex,
+            expected_response: Some("4f4b".to_string()),
+            response_encoding: UdpEncoding::Hex,
+            max_response_bytes: 1024,
+            send_only: false,
+        }
+    }
+
+    #[test]
+    fn udp_config_decodes_text_and_hex_with_safe_defaults() {
+        let parsed: MonitorConfig = serde_json::from_str(
+            r#"{"type":"udp","host":"127.0.0.1","port":9000,"payload":"48690a","payload_encoding":"hex","expected_response":"4f4b","response_encoding":"hex"}"#,
+        )
+        .unwrap();
+        let MonitorConfig::Udp(config) = parsed else {
+            panic!("expected UDP config");
+        };
+        assert_eq!(config.max_response_bytes, 1024);
+        assert!(!config.send_only);
+        assert_eq!(
+            config.payload_encoding.decode(&config.payload).unwrap(),
+            b"Hi\n"
+        );
+        assert_eq!(
+            config
+                .response_encoding
+                .decode(config.expected_response.as_deref().unwrap())
+                .unwrap(),
+            b"OK"
+        );
+        assert_eq!(UdpEncoding::Text.decode("Hi").unwrap(), b"Hi");
+        assert!(UdpEncoding::Hex.decode("super-secret").is_err());
+    }
+
+    #[test]
+    fn udp_validation_requires_an_unambiguous_mode_and_valid_hex() {
+        let send_only = UdpMonitorConfig {
+            expected_response: None,
+            send_only: true,
+            ..udp_config()
+        };
+        Monitor::new(
+            "UDP".to_string(),
+            MonitorType::Udp,
+            MonitorConfig::Udp(send_only),
+        )
+        .validate()
+        .unwrap();
+
+        let cases = [
+            (
+                UdpMonitorConfig {
+                    expected_response: None,
+                    ..udp_config()
+                },
+                "expected_response",
+            ),
+            (
+                UdpMonitorConfig {
+                    send_only: true,
+                    ..udp_config()
+                },
+                "expected_response",
+            ),
+            (
+                UdpMonitorConfig {
+                    payload: String::new(),
+                    ..udp_config()
+                },
+                "payload",
+            ),
+            (
+                UdpMonitorConfig {
+                    payload: "super-secret-payload".to_string(),
+                    ..udp_config()
+                },
+                "payload",
+            ),
+            (
+                UdpMonitorConfig {
+                    expected_response: Some(String::new()),
+                    ..udp_config()
+                },
+                "expected_response",
+            ),
+            (
+                UdpMonitorConfig {
+                    expected_response: Some("super-secret-response".to_string()),
+                    ..udp_config()
+                },
+                "expected_response",
+            ),
+            (
+                UdpMonitorConfig {
+                    max_response_bytes: 0,
+                    ..udp_config()
+                },
+                "max_response_bytes",
+            ),
+            (
+                UdpMonitorConfig {
+                    max_response_bytes: 65_508,
+                    ..udp_config()
+                },
+                "max_response_bytes",
+            ),
+        ];
+        for (config, field) in cases {
+            let errors = Monitor::new(
+                "UDP".to_string(),
+                MonitorType::Udp,
+                MonitorConfig::Udp(config),
+            )
+            .validate()
+            .unwrap_err();
+            assert!(
+                errors.iter().any(|error| error.contains(field)),
+                "{field}: {errors:?}"
+            );
+            assert!(!errors.join("; ").contains("super-secret"));
         }
     }
 

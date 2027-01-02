@@ -385,6 +385,7 @@ impl MonitorDefinition {
             MonitorConfig::StartTls { .. } => MonitorType::StartTls,
             MonitorConfig::Postgres(_) => MonitorType::Postgres,
             MonitorConfig::Mysql(_) => MonitorType::Mysql,
+            MonitorConfig::Udp(_) => MonitorType::Udp,
             MonitorConfig::Dns { .. } => MonitorType::Dns,
             MonitorConfig::Push { .. } => MonitorType::Push,
         };
@@ -718,6 +719,12 @@ fn monitor_secrets(monitor: &Monitor) -> Vec<String> {
             secrets.push(config.username.clone());
             secrets.push(config.password_env.clone());
         }
+        MonitorConfig::Udp(config) => {
+            secrets.push(config.payload.clone());
+            if let Some(response) = &config.expected_response {
+                secrets.push(response.clone());
+            }
+        }
         _ => {}
     }
     secrets.retain(|secret| !secret.is_empty());
@@ -765,6 +772,8 @@ fn sensitive_key(key: &str) -> bool {
             | "password"
             | "password_env"
             | "username"
+            | "payload"
+            | "expected_response"
             | "token"
             | "secret"
             | "api_key"
@@ -1251,6 +1260,41 @@ mod tests {
         assert_eq!(details["connect_ms"], 2);
         assert!(details["tls_ms"].is_null());
         assert_eq!(details["ttfb_ms"], 4);
+    }
+
+    #[test]
+    fn udp_payloads_and_expected_responses_are_redacted() {
+        for send_only in [false, true] {
+            let expected_response = (!send_only).then(|| "super-secret-response".to_string());
+            let monitor = Monitor {
+                monitor_type: MonitorType::Udp,
+                config: MonitorConfig::Udp(illuin_core::UdpMonitorConfig {
+                    host: "127.0.0.1".to_string(),
+                    port: 9000,
+                    payload: "super-secret-payload".to_string(),
+                    payload_encoding: illuin_core::UdpEncoding::Text,
+                    expected_response,
+                    response_encoding: illuin_core::UdpEncoding::Text,
+                    max_response_bytes: 1024,
+                    send_only,
+                }),
+                ..test_monitor()
+            };
+            let error = if send_only {
+                "super-secret-payload"
+            } else {
+                "super-secret-payload super-secret-response"
+            };
+            let input = json!({
+                "config": serde_json::to_value(&monitor.config).unwrap(),
+                "error": error
+            });
+            let Json(value) = sanitized(&input, std::slice::from_ref(&monitor)).unwrap();
+            let output = value.to_string();
+            assert!(!output.contains("super-secret-payload"), "{output}");
+            assert!(!output.contains("super-secret-response"), "{output}");
+            assert!(output.contains(REDACTED), "{output}");
+        }
     }
 
     #[test]

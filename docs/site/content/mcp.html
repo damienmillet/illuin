@@ -21,5 +21,5 @@ Authorization: Bearer &lt;dedicated-mcp-token&gt;</code></pre>
 </ul>
 <p>Manual checks use the same runtime as REST and persist results before responding. During maintenance, MCP returns a tool error without executing or persisting the check.</p>
 <h2 id="redaction">Redaction and network restrictions</h2>
-<p>MCP responses redact basic-auth credentials, custom headers, URL credentials, SQL usernames and <code>password_env</code> names, and matching secret values. For remote agents, configure <code>ILLUIN_MCP_ALLOWED_HOSTS</code> with the expected public Host values to reduce DNS-rebinding risk. If clients send Origin, configure <code>ILLUIN_MCP_ALLOWED_ORIGINS</code> explicitly.</p>
+<p>MCP responses redact basic-auth credentials, custom headers, URL credentials, SQL usernames and <code>password_env</code> names, UDP payloads and expected responses, and matching secret values. For remote agents, configure <code>ILLUIN_MCP_ALLOWED_HOSTS</code> with the expected public Host values to reduce DNS-rebinding risk. If clients send Origin, configure <code>ILLUIN_MCP_ALLOWED_ORIGINS</code> explicitly.</p>
 <div class="note"><strong>M2 scope:</strong> OAuth2/OIDC resource-server behavior is not part of this M1 guide. Use the dedicated static-token contract above for M1 deployments.</div>

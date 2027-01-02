@@ -314,6 +314,9 @@ fn monitor_hosts(config: Option<&Config>) -> (Vec<String>, bool) {
                 MonitorConfig::Postgres(config) | MonitorConfig::Mysql(config) => {
                     hosts.push(config.host.clone());
                 }
+                MonitorConfig::Udp(config) => {
+                    hosts.push(config.host.clone());
+                }
                 MonitorConfig::Icmp { host, .. } => {
                     hosts.push(host.clone());
                     icmp_required = true;
@@ -727,6 +730,28 @@ password_env = "MYSQL_PASSWORD"
             ]
         );
         assert!(!hosts.iter().any(|host| host.contains("monitor")));
+        assert!(!icmp_required);
+    }
+
+    #[test]
+    fn udp_hosts_are_included_without_exposing_payloads() {
+        let config = Config::parse(
+            r#"[[monitors]]
+name = "UDP"
+type = "udp"
+host = "udp.internal"
+port = 9000
+payload = "super-secret-payload"
+payload_encoding = "text"
+expected_response = "super-secret-response"
+response_encoding = "text"
+send_only = false
+"#,
+        )
+        .unwrap();
+        let (hosts, icmp_required) = monitor_hosts(Some(&config));
+        assert_eq!(hosts, vec!["udp.internal".to_string()]);
+        assert!(!format!("{hosts:?}").contains("super-secret"));
         assert!(!icmp_required);
     }
 

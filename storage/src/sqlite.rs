@@ -965,6 +965,7 @@ fn row_to_monitor(row: &rusqlite::Row) -> rusqlite::Result<Monitor> {
         "starttls" => MonitorType::StartTls,
         "postgres" => MonitorType::Postgres,
         "mysql" => MonitorType::Mysql,
+        "udp" => MonitorType::Udp,
         _ => MonitorType::Http,
     };
 
@@ -1004,6 +1005,7 @@ fn row_to_check_result(row: &rusqlite::Row) -> rusqlite::Result<CheckResult> {
         "json_assertion" => IncidentCause::JsonAssertion,
         "banner_mismatch" => IncidentCause::BannerMismatch,
         "packet_loss" => IncidentCause::PacketLoss,
+        "response_mismatch" => IncidentCause::ResponseMismatch,
         _ => IncidentCause::Unknown,
     });
 
@@ -1057,6 +1059,7 @@ fn row_to_incident(row: &rusqlite::Row) -> rusqlite::Result<Incident> {
         "json_assertion" => IncidentCause::JsonAssertion,
         "banner_mismatch" => IncidentCause::BannerMismatch,
         "packet_loss" => IncidentCause::PacketLoss,
+        "response_mismatch" => IncidentCause::ResponseMismatch,
         _ => IncidentCause::Unknown,
     };
 
@@ -1392,6 +1395,51 @@ mod tests {
         assert_eq!(checks[0].details.ttfb_ms, Some(4));
         let serialized = serde_json::to_value(&checks[0].details).unwrap();
         assert!(serialized["tls_ms"].is_null());
+    }
+
+    #[tokio::test]
+    async fn udp_config_and_response_mismatch_survive_storage_roundtrip() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        storage.migrate().await.unwrap();
+        let monitor = Monitor {
+            id: Uuid::new_v4(),
+            name: "UDP health".to_string(),
+            monitor_type: MonitorType::Udp,
+            config: MonitorConfig::Udp(illuin_core::UdpMonitorConfig {
+                host: "127.0.0.1".to_string(),
+                port: 9000,
+                payload: "00ff10".to_string(),
+                payload_encoding: illuin_core::UdpEncoding::Hex,
+                expected_response: Some("80ff".to_string()),
+                response_encoding: illuin_core::UdpEncoding::Hex,
+                max_response_bytes: 1024,
+                send_only: false,
+            }),
+            interval_seconds: 60,
+            timeout_seconds: 2,
+            retries: 1,
+            enabled: true,
+            group: None,
+            tags: Vec::new(),
+        };
+        storage.create_monitor(&monitor).await.unwrap();
+        storage
+            .record_check(&CheckResult::failure(
+                monitor.id,
+                7,
+                "UDP response mismatch".to_string(),
+                IncidentCause::ResponseMismatch,
+                CheckDetails::default(),
+            ))
+            .await
+            .unwrap();
+
+        let stored = storage.get_monitor(monitor.id).await.unwrap().unwrap();
+        assert_eq!(stored.monitor_type, MonitorType::Udp);
+        assert!(matches!(stored.config, MonitorConfig::Udp(_)));
+        let checks = storage.get_checks(monitor.id, 10).await.unwrap();
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].cause, Some(IncidentCause::ResponseMismatch));
     }
 
     #[tokio::test]

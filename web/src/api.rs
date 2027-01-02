@@ -312,6 +312,7 @@ async fn create_monitor(
         illuin_core::MonitorConfig::StartTls { .. } => illuin_core::MonitorType::StartTls,
         illuin_core::MonitorConfig::Postgres(_) => illuin_core::MonitorType::Postgres,
         illuin_core::MonitorConfig::Mysql(_) => illuin_core::MonitorType::Mysql,
+        illuin_core::MonitorConfig::Udp(_) => illuin_core::MonitorType::Udp,
         illuin_core::MonitorConfig::Dns { .. } => illuin_core::MonitorType::Dns,
         illuin_core::MonitorConfig::Push { .. } => illuin_core::MonitorType::Push,
     };
@@ -1540,6 +1541,65 @@ mod tests {
 
         let response = send(&app, admin_request("DELETE", &monitor_uri, None)).await;
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn udp_monitor_rest_crud_preserves_modes_and_rejects_invalid_payloads() {
+        let (app, storage) = test_app().await;
+        for (name, payload, payload_encoding, expected, response_encoding, send_only) in [
+            ("UDP hex", "00ff10", "hex", Some("80ff"), "hex", false),
+            ("UDP send only", "ping", "text", None, "text", true),
+        ] {
+            let expected = expected
+                .map(|value| format!("\"{value}\""))
+                .unwrap_or_else(|| "null".to_string());
+            let input = format!(
+                r#"{{"name":"{name}","type":"udp","host":"127.0.0.1","port":9000,"payload":"{payload}","payload_encoding":"{payload_encoding}","expected_response":{expected},"response_encoding":"{response_encoding}","max_response_bytes":128,"send_only":{send_only},"interval_seconds":60,"timeout_seconds":2,"retries":1}}"#
+            );
+            let response = send(&app, admin_request("POST", "/api/monitors", Some(input))).await;
+            assert_eq!(response.status(), StatusCode::CREATED);
+            let mut created = read_json(response).await;
+            assert_eq!(created["monitor_type"], "udp");
+            assert_eq!(created["config"]["type"], "udp");
+            assert_eq!(created["config"]["payload"], payload);
+            assert_eq!(created["config"]["send_only"], send_only);
+            let id = created["id"].as_str().unwrap().to_string();
+            let monitor_uri = format!("/api/monitors/{id}");
+
+            let response = send(&app, admin_request("GET", &monitor_uri, None)).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let stored = read_json(response).await;
+            assert_eq!(stored["config"]["max_response_bytes"], 128);
+
+            created["config"]["max_response_bytes"] = Value::from(256);
+            let response = send(
+                &app,
+                admin_request("PUT", &monitor_uri, Some(created.to_string())),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let updated = read_json(response).await;
+            assert_eq!(updated["config"]["max_response_bytes"], 256);
+
+            let response = send(&app, admin_request("DELETE", &monitor_uri, None)).await;
+            assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        }
+
+        for input in [
+            r#"{"name":"Ambiguous UDP","type":"udp","host":"127.0.0.1","port":9000,"payload":"super-secret-payload","payload_encoding":"text","expected_response":"super-secret-response","response_encoding":"text","send_only":true}"#,
+            r#"{"name":"Malformed UDP","type":"udp","host":"127.0.0.1","port":9000,"payload":"super-secret-payload","payload_encoding":"hex","expected_response":"80ff","response_encoding":"hex","send_only":false}"#,
+        ] {
+            let response = send(
+                &app,
+                admin_request("POST", "/api/monitors", Some(input.to_string())),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let body = to_bytes(response.into_body(), 1024).await.unwrap();
+            let body = String::from_utf8_lossy(&body);
+            assert!(!body.contains("super-secret"));
+        }
+        assert!(storage.list_monitors().await.unwrap().is_empty());
     }
 
     #[tokio::test]

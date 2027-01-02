@@ -11,6 +11,9 @@ mod sql_tests;
 pub mod starttls;
 pub mod tcp;
 pub mod tls;
+pub mod udp;
+#[cfg(test)]
+mod udp_tests;
 
 use async_trait::async_trait;
 use illuin_core::{CheckResult, Monitor};
@@ -47,6 +50,7 @@ pub fn create_checker(monitor: &Monitor) -> Box<dyn Checker> {
         illuin_core::MonitorConfig::StartTls { .. } => Box::new(starttls::StartTlsChecker::new()),
         illuin_core::MonitorConfig::Postgres(_) => Box::new(postgres::PostgresChecker::new()),
         illuin_core::MonitorConfig::Mysql(_) => Box::new(mysql::MysqlChecker::new()),
+        illuin_core::MonitorConfig::Udp(_) => Box::new(udp::UdpChecker::new()),
         illuin_core::MonitorConfig::Dns { .. } => Box::new(dns::DnsChecker::new()),
         illuin_core::MonitorConfig::Push { .. } => Box::new(UnavailableChecker),
     }

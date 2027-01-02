@@ -24,6 +24,7 @@ Self-hosted uptime monitor and status pages in Rust. A single static binary, zer
 - **TLS certificate monitoring** — chain/hostname validation and configurable expiration alerts
 - **STARTTLS monitoring** — SMTP, IMAP, POP3, FTP, PostgreSQL, and LDAP negotiation with certificate validation
 - **PostgreSQL/MySQL monitoring** — authenticated `SELECT 1` health queries with optional verified TLS
+- **UDP monitoring** — text/hex request payloads with exact response validation or explicit send-only mode
 - **SQLite embedded** — WAL mode, zero configuration
 - **REST API** — everything controllable via API
 - **MCP server** — scoped monitoring tools for AI agents over Streamable HTTP
@@ -260,7 +261,7 @@ timezone = "Europe/Paris"
 
 Owners and admins can create, edit, delete, pause, resume, and run monitors from the server-rendered dashboard; viewers remain read-only. Every action has an equivalent documented REST endpoint under `/api/monitors`. The monitor type is fixed during editing, so create a new monitor to change types.
 
-Credential fields are never populated on edit. Leave them blank to preserve existing values, or use the explicit clear checkboxes to remove basic auth or headers. Sensitive URLs are never displayed. Push tokens are shown only once immediately after creation.
+Credential fields are never populated on edit. Leave them blank to preserve existing values, or use the explicit clear checkboxes to remove basic auth or headers. UDP payloads and expected responses are also blank on edit and preserved when submitted blank. Sensitive URLs are never displayed. Push tokens are shown only once immediately after creation.
 
 ## Live dashboard refresh
 
@@ -474,6 +475,43 @@ Set each referenced environment variable in the service environment through a se
 `tls` defaults to `false`. When enabled, TLS is required and certificate chains and hostnames are verified using embedded Mozilla roots; Illuin never falls back to plaintext and exposes no insecure-verification bypass or custom-CA setting. DNS, connection, authentication, TLS, query, and timeout failures have distinct safe messages and existing incident causes without raw driver responses, credentials, or connection strings. Successful details include `sql_dialect` and `tls_required`.
 
 Both types integrate with checker dispatch, retries, incidents, notifications, REST, MCP, dashboard forms, SQLite, and JSON backup. Backup preserves the SQL configuration, including `username` and the `password_env` name, but never a password value; restore the referenced environment variables after recovery. MCP redacts SQL usernames, environment-variable names, and matching values. Dashboard edit forms leave both credential fields blank, and blank submissions preserve the stored values.
+
+## UDP Monitors
+
+UDP monitors send one non-empty text or hexadecimal payload and either require an exact response datagram or use an explicitly configured send-only mode. `payload_encoding` and `response_encoding` accept `text` (the default) or `hex`. Hex values must contain a contiguous even number of hexadecimal digits, without `0x`, spaces, or other separators; uppercase and lowercase digits are accepted.
+
+```toml
+[[monitors]]
+name = "UDP Request Response"
+type = "udp"
+host = "udp.example.com"
+port = 9000
+payload = "ping"
+payload_encoding = "text"
+expected_response = "pong"
+response_encoding = "text"
+max_response_bytes = 1024
+send_only = false
+interval_seconds = 60
+timeout_seconds = 2
+
+[[monitors]]
+name = "UDP Binary Send Only"
+type = "udp"
+host = "udp.example.com"
+port = 9001
+payload = "00ff10"
+payload_encoding = "hex"
+send_only = true
+interval_seconds = 60
+timeout_seconds = 2
+```
+
+With `send_only = false`, `expected_response` is required and must be non-empty. The first response datagram from the connected target must match the expected bytes exactly; a missing response times out, while different or oversized responses fail with `response_mismatch`. `max_response_bytes` defaults to `1024` and accepts values from 1 through 65,507. With `send_only = true`, `expected_response` must be omitted and Illuin succeeds after the local datagram send without waiting for a reply. This proves only that the operating system accepted the send, not that a remote application received or processed the datagram; send-only can succeed even when no listener exists and must not be used as proof of port availability.
+
+The existing `timeout_seconds` bounds DNS resolution, socket setup, send, and response waiting. DNS, send, receive, timeout, unreachable-port, malformed-configuration, and response-mismatch failures are distinguished without returning payload or response contents. Invalid hex and ambiguous mode combinations are rejected during configuration validation with line-aware TOML errors.
+
+UDP integrates with checker dispatch, retries, incidents, notifications, SQLite, REST, MCP, dashboard forms, and doctor DNS diagnostics. MCP redacts payloads and expected responses. Dashboard edit forms never populate them, and blank fields preserve their stored values. Because payloads can themselves be credentials, JSON backup export is refused while any UDP monitor exists and JSON restore rejects `payload`/`expected_response` fields; use a protected stopped-service SQLite file copy for disaster recovery. Automated checks use ephemeral loopback UDP fixtures only.
 
 ## DNS Monitors
 
@@ -752,7 +790,7 @@ Write tools available with `ILLUIN_MCP_WRITE_TOKEN`:
 - `resume_monitor`
 - `run_check`
 
-MCP responses redact basic-auth credentials, custom headers, URL credentials, SQL usernames and `password_env` names, and matching secret values. Manual checks executed through MCP or REST outside maintenance use the same runtime and persist their results before responding. During maintenance, REST returns `409` and MCP returns a tool error without executing or persisting a check.
+MCP responses redact basic-auth credentials, custom headers, URL credentials, SQL usernames and `password_env` names, UDP payloads and expected responses, and matching secret values. Manual checks executed through MCP or REST outside maintenance use the same runtime and persist their results before responding. During maintenance, REST returns `409` and MCP returns a tool error without executing or persisting a check.
 
 ### OAuth2/OIDC
 
@@ -800,7 +838,7 @@ illuin backup restore --config /etc/illuin/illuin.toml \
 
 Format version `1` contains `settings`, `monitors`, `maintenance_windows`, `maintenance_states`, `status_pages`, `incidents`, `checks`, and `aggregates`. Monitor IDs, check IDs, incident/page/window IDs, timestamps, states, groups, tags, page associations and display order, maintenance settings, check timings, and hourly aggregates are preserved. Monitor intervals, timeouts, retries, enabled state, and other non-secret monitor settings are included. The `settings` object carries non-secret runtime values for retention days, reminder interval, server host, and server port; restored values are stored in `app_settings` and applied at startup, while explicit CLI flags and environment variables retain priority. Groups are represented by the existing monitor/maintenance group fields; there is no separate group table.
 
-The format deliberately excludes users, sessions, password hashes, API tokens, push tokens, notification credentials, and notification-delivery history. Raw check errors, `CheckDetails.extra`, and incident messages are also omitted because they can contain URLs or credentials. HTTP basic-auth fields and all headers are omitted. HTTP URLs are exported without userinfo, query strings, or fragments; restore rejects credential-bearing URLs rather than silently accepting them. PostgreSQL/MySQL configuration retains the host, database, username, TLS flag, and `password_env` variable name, but never a password value. Consequently, this is a portable non-secret backup, not a byte-for-byte SQLite copy or a secret/session portability mechanism.
+The format deliberately excludes users, sessions, password hashes, API tokens, push tokens, notification credentials, and notification-delivery history. Raw check errors, `CheckDetails.extra`, and incident messages are also omitted because they can contain URLs or credentials. HTTP basic-auth fields and all headers are omitted. HTTP URLs are exported without userinfo, query strings, or fragments; restore rejects credential-bearing URLs rather than silently accepting them. PostgreSQL/MySQL configuration retains the host, database, username, TLS flag, and `password_env` variable name, but never a password value. JSON export is refused while any UDP monitor exists because its payload and expected response can contain credentials; JSON restore also rejects those fields. Use a protected stopped-service SQLite file copy for UDP disaster recovery. Consequently, this is a portable non-secret backup, not a byte-for-byte SQLite copy or a secret/session portability mechanism.
 
 The TOML file is not rewritten. Database paths, admin tokens, and notification-channel definitions are not portable; notification channels and their credentials must be copied or reconfigured separately. Non-secret runtime settings present in the TOML are included in `settings` when they are not already stored in `app_settings`. After restoring, reconfigure required HTTP credentials/headers and notification secrets, restore the environment variables referenced by SQL `password_env` names, create the first owner with `illuin user add`, rotate push tokens and create new scoped API tokens as needed, then restart and run `illuin doctor` and `illuin check`. A restored database has no users and therefore starts in setup mode until an owner is created; do not expose it publicly before completing this step.
 
