@@ -3,9 +3,9 @@
 use crate::sqlite::{parse_stored_timestamp, serde_err, SqliteStorage};
 use anyhow::{anyhow, ensure, Context};
 use illuin_core::{
-    CheckDetails, Config, HourlyAggregate, IncidentCause, MaintenanceRecurrence, MaintenanceState,
-    MaintenanceWindow, Monitor, MonitorConfig, MonitorState, MonitorType, SqlMonitorConfig,
-    StartTlsProtocol, StatusPage, StatusPageMonitor,
+    CheckDetails, Config, GrpcMonitorConfig, HourlyAggregate, IncidentCause, MaintenanceRecurrence,
+    MaintenanceState, MaintenanceWindow, Monitor, MonitorConfig, MonitorState, MonitorType,
+    SqlMonitorConfig, StartTlsProtocol, StatusPage, StatusPageMonitor,
 };
 use rusqlite::Connection;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -152,6 +152,7 @@ pub enum BackupMonitorConfig {
     },
     Postgres(SqlMonitorConfig),
     Mysql(SqlMonitorConfig),
+    Grpc(GrpcMonitorConfig),
     Dns {
         host: String,
         record_type: illuin_core::DnsRecordType,
@@ -450,6 +451,7 @@ impl BackupMonitor {
                 | (MonitorType::StartTls, BackupMonitorConfig::StartTls { .. })
                 | (MonitorType::Postgres, BackupMonitorConfig::Postgres(_))
                 | (MonitorType::Mysql, BackupMonitorConfig::Mysql(_))
+                | (MonitorType::Grpc, BackupMonitorConfig::Grpc(_))
                 | (MonitorType::Dns, BackupMonitorConfig::Dns { .. })
                 | (MonitorType::Push, BackupMonitorConfig::Push { .. })
         );
@@ -543,6 +545,7 @@ impl BackupMonitorConfig {
             },
             MonitorConfig::Postgres(config) => Self::Postgres(config.clone()),
             MonitorConfig::Mysql(config) => Self::Mysql(config.clone()),
+            MonitorConfig::Grpc(config) => Self::Grpc(config.clone()),
             MonitorConfig::Udp(_) => {
                 return Err(invalid_data(
                     "UDP monitors are excluded from secret-free JSON backups because payloads may contain credentials; use a protected SQLite file copy",
@@ -631,6 +634,7 @@ impl BackupMonitorConfig {
             },
             Self::Postgres(config) => MonitorConfig::Postgres(config.clone()),
             Self::Mysql(config) => MonitorConfig::Mysql(config.clone()),
+            Self::Grpc(config) => MonitorConfig::Grpc(config.clone()),
             Self::Dns {
                 host,
                 record_type,
@@ -1636,6 +1640,34 @@ mod tests {
             exported.monitors[0].config,
             BackupMonitorConfig::StartTls { .. }
         ));
+    }
+
+    #[test]
+    fn grpc_backup_round_trip_preserves_optional_service_and_tls() {
+        for config in [
+            GrpcMonitorConfig {
+                host: "127.0.0.1".to_string(),
+                port: 50051,
+                service: String::new(),
+                tls: false,
+            },
+            GrpcMonitorConfig {
+                host: "grpc.internal".to_string(),
+                port: 443,
+                service: "example.health".to_string(),
+                tls: true,
+            },
+        ] {
+            let core = MonitorConfig::Grpc(config.clone());
+            let backup = BackupMonitorConfig::from_core(&core).unwrap();
+            let json = serde_json::to_string(&backup).unwrap();
+            let decoded: BackupMonitorConfig = serde_json::from_str(&json).unwrap();
+            assert_eq!(decoded, backup);
+            match decoded.to_core() {
+                MonitorConfig::Grpc(restored) => assert_eq!(restored, config),
+                _ => panic!("expected gRPC config"),
+            }
+        }
     }
 
     #[tokio::test]

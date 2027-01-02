@@ -585,6 +585,29 @@ impl Monitor {
                     ));
                 }
             }
+            MonitorConfig::Grpc(config) => {
+                if config.host.trim().is_empty() {
+                    errors.push(FieldError::new("host", "gRPC host cannot be empty"));
+                }
+                if config.host.contains("://")
+                    || config.host.contains('@')
+                    || config.host.chars().any(char::is_whitespace)
+                {
+                    errors.push(FieldError::new(
+                        "host",
+                        "gRPC host must be a hostname or IP address without a scheme, userinfo, or whitespace",
+                    ));
+                }
+                if config.port == 0 {
+                    errors.push(FieldError::new("port", "gRPC port cannot be 0"));
+                }
+                if config.service.chars().any(char::is_whitespace) {
+                    errors.push(FieldError::new(
+                        "service",
+                        "gRPC service must be empty or a name without whitespace",
+                    ));
+                }
+            }
             MonitorConfig::Dns {
                 host,
                 record_type,
@@ -776,6 +799,17 @@ fn default_udp_max_response_bytes() -> u16 {
     1024
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct GrpcMonitorConfig {
+    pub host: String,
+    pub port: u16,
+    #[serde(default)]
+    pub service: String,
+    #[serde(default)]
+    pub tls: bool,
+}
+
 /// Monitor-type-specific configuration.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -829,6 +863,7 @@ pub enum MonitorConfig {
     Postgres(SqlMonitorConfig),
     Mysql(SqlMonitorConfig),
     Udp(UdpMonitorConfig),
+    Grpc(GrpcMonitorConfig),
     Dns {
         host: String,
         record_type: DnsRecordType,
@@ -1875,6 +1910,72 @@ mod tests {
             let error = serde_json::from_str::<MonitorConfig>(&with_password).unwrap_err();
             assert!(!error.to_string().contains("secret-value"));
         }
+    }
+
+    fn grpc_config() -> GrpcMonitorConfig {
+        GrpcMonitorConfig {
+            host: "127.0.0.1".to_string(),
+            port: 50051,
+            service: "example.health".to_string(),
+            tls: false,
+        }
+    }
+
+    #[test]
+    fn grpc_config_defaults_and_validation_are_safe() {
+        let parsed: MonitorConfig =
+            serde_json::from_str(r#"{"type":"grpc","host":"127.0.0.1","port":50051}"#).unwrap();
+        let MonitorConfig::Grpc(config) = parsed else {
+            panic!("expected gRPC config");
+        };
+        assert_eq!(config.service, "");
+        assert!(!config.tls);
+        Monitor::new(
+            "gRPC".to_string(),
+            MonitorType::Grpc,
+            MonitorConfig::Grpc(config),
+        )
+        .validate()
+        .unwrap();
+
+        for (config, field) in [
+            (
+                GrpcMonitorConfig {
+                    host: "user:super-secret@example.com".to_string(),
+                    ..grpc_config()
+                },
+                "host",
+            ),
+            (
+                GrpcMonitorConfig {
+                    port: 0,
+                    ..grpc_config()
+                },
+                "port",
+            ),
+            (
+                GrpcMonitorConfig {
+                    service: "super secret".to_string(),
+                    ..grpc_config()
+                },
+                "service",
+            ),
+        ] {
+            let errors = Monitor::new(
+                "gRPC".to_string(),
+                MonitorType::Grpc,
+                MonitorConfig::Grpc(config),
+            )
+            .validate()
+            .unwrap_err();
+            assert!(errors.iter().any(|error| error.contains(field)));
+            assert!(!errors.join("; ").contains("super-secret"));
+        }
+
+        assert!(serde_json::from_str::<MonitorConfig>(
+            r#"{"type":"grpc","host":"127.0.0.1","port":50051,"danger_accept_invalid_certs":true}"#
+        )
+        .is_err());
     }
 
     fn udp_config() -> UdpMonitorConfig {

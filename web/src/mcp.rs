@@ -386,6 +386,7 @@ impl MonitorDefinition {
             MonitorConfig::Postgres(_) => MonitorType::Postgres,
             MonitorConfig::Mysql(_) => MonitorType::Mysql,
             MonitorConfig::Udp(_) => MonitorType::Udp,
+            MonitorConfig::Grpc(_) => MonitorType::Grpc,
             MonitorConfig::Dns { .. } => MonitorType::Dns,
             MonitorConfig::Push { .. } => MonitorType::Push,
         };
@@ -950,6 +951,29 @@ mod tests {
                 ..
             } => assert_eq!(jitter_tolerance_ms, Some(25)),
             _ => panic!("expected ICMP config"),
+        }
+    }
+
+    #[test]
+    fn grpc_monitor_definition_preserves_service_and_tls() {
+        let definition: MonitorDefinition = serde_json::from_value(json!({
+            "name": "gRPC health",
+            "type": "grpc",
+            "host": "127.0.0.1",
+            "port": 50051,
+            "service": "example.health",
+            "tls": true
+        }))
+        .unwrap();
+
+        let monitor = definition.into_monitor(Uuid::new_v4());
+        assert_eq!(monitor.monitor_type, MonitorType::Grpc);
+        match monitor.config {
+            MonitorConfig::Grpc(config) => {
+                assert_eq!(config.service, "example.health");
+                assert!(config.tls);
+            }
+            _ => panic!("expected gRPC config"),
         }
     }
 

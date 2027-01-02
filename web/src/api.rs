@@ -313,6 +313,7 @@ async fn create_monitor(
         illuin_core::MonitorConfig::Postgres(_) => illuin_core::MonitorType::Postgres,
         illuin_core::MonitorConfig::Mysql(_) => illuin_core::MonitorType::Mysql,
         illuin_core::MonitorConfig::Udp(_) => illuin_core::MonitorType::Udp,
+        illuin_core::MonitorConfig::Grpc(_) => illuin_core::MonitorType::Grpc,
         illuin_core::MonitorConfig::Dns { .. } => illuin_core::MonitorType::Dns,
         illuin_core::MonitorConfig::Push { .. } => illuin_core::MonitorType::Push,
     };
@@ -1541,6 +1542,60 @@ mod tests {
 
         let response = send(&app, admin_request("DELETE", &monitor_uri, None)).await;
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn grpc_monitor_rest_crud_preserves_service_and_tls() {
+        let (app, storage) = test_app().await;
+        let input = r#"{"name":"gRPC health","type":"grpc","host":"127.0.0.1","port":50051,"interval_seconds":60,"timeout_seconds":2,"retries":1}"#;
+        let response = send(
+            &app,
+            admin_request("POST", "/api/monitors", Some(input.to_string())),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let mut created = read_json(response).await;
+        assert_eq!(created["monitor_type"], "grpc");
+        assert_eq!(created["config"]["service"], "");
+        assert_eq!(created["config"]["tls"], false);
+        let id = created["id"].as_str().unwrap().to_string();
+        let monitor_uri = format!("/api/monitors/{id}");
+
+        created["config"]["service"] = Value::String("example.health".to_string());
+        created["config"]["tls"] = Value::Bool(true);
+        let response = send(
+            &app,
+            admin_request("PUT", &monitor_uri, Some(created.to_string())),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let updated = read_json(response).await;
+        assert_eq!(updated["config"]["service"], "example.health");
+        assert_eq!(updated["config"]["tls"], true);
+
+        let response = send(&app, admin_request("GET", &monitor_uri, None)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let stored = read_json(response).await;
+        assert_eq!(stored["config"]["service"], "example.health");
+
+        for input in [
+            r#"{"name":"Invalid gRPC","type":"grpc","host":"127.0.0.1","port":50051,"service":"super secret"}"#,
+            r#"{"name":"Invalid gRPC","type":"grpc","host":"user:super-secret@example.com","port":50051}"#,
+        ] {
+            let response = send(
+                &app,
+                admin_request("POST", "/api/monitors", Some(input.to_string())),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let body = to_bytes(response.into_body(), 1024).await.unwrap();
+            let body = String::from_utf8_lossy(&body);
+            assert!(!body.contains("super"));
+        }
+
+        let response = send(&app, admin_request("DELETE", &monitor_uri, None)).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert!(storage.list_monitors().await.unwrap().is_empty());
     }
 
     #[tokio::test]
