@@ -9,7 +9,8 @@
 </ul>
 <h2 id="credentials">Monitor and notification credentials</h2>
 <p>HTTP basic-auth passwords, custom headers, webhook URLs, SMTP credentials, and Telegram tokens can all grant access to external systems. Restrict configuration-file and environment-file permissions, use TLS for delivery, and rely on Illuin's response/log redaction without treating it as a substitute for secret hygiene.</p>
-<p>JSON backup removes these credentials, but restored monitors need them reconfigured. Do not place real values in backup files to work around that boundary.</p>
+<p>SQL monitor passwords are read only from the environment variable named by <code>password_env</code>; Illuin never stores the password value. Treat SQL usernames and environment-variable names as operationally sensitive too: MCP redacts them, and dashboard edit forms do not populate them.</p>
+<p>JSON backup removes secret values, but restored monitors and notification channels need their secrets or environment variables reconfigured. SQL backups retain the <code>password_env</code> name, not the password. Do not place real values in backup files to work around that boundary.</p>
 <h2 id="https">HTTPS and network exposure</h2>
 <p>Use HTTPS through a correctly configured reverse proxy for any non-loopback deployment. Set <code>ILLUIN_SECURE_COOKIES=1</code> so session cookies carry <code>Secure</code>. Restrict dashboard, REST, and MCP network access to intended clients; configure MCP allowed Host values and Origins for remote agents.</p>
 <p>Grant ICMP only the required raw-socket capability and avoid running the whole service as root when a narrower capability works.</p>

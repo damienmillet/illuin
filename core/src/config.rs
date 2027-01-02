@@ -119,6 +119,8 @@ impl MonitorEntry {
             MonitorConfig::Icmp { .. } => MonitorType::Icmp,
             MonitorConfig::Tls { .. } => MonitorType::Tls,
             MonitorConfig::StartTls { .. } => MonitorType::StartTls,
+            MonitorConfig::Postgres(_) => MonitorType::Postgres,
+            MonitorConfig::Mysql(_) => MonitorType::Mysql,
             MonitorConfig::Dns { .. } => MonitorType::Dns,
             MonitorConfig::Push { .. } => MonitorType::Push,
         };
@@ -1017,6 +1019,39 @@ timeout_seconds = 5
         assert!(errors
             .iter()
             .any(|error| { error.line == Some(5) && error.message.contains("STARTTLS port") }));
+    }
+
+    #[test]
+    fn test_parse_sql_monitors_and_reject_custom_queries() {
+        for (monitor_type, port) in [("postgres", 5432), ("mysql", 3306)] {
+            let content = format!(
+                r#"[[monitors]]
+name = "SQL health"
+type = "{monitor_type}"
+host = "localhost"
+port = {port}
+database = "app"
+username = "monitor"
+password_env = "ILLUIN_TEST_DB_PASSWORD"
+tls = true
+"#
+            );
+            let config = Config::parse(&content).expect("SQL config should parse");
+            let monitor = config.monitors[0].to_monitor();
+            assert_eq!(monitor.monitor_type.to_string(), monitor_type);
+            match monitor.config {
+                MonitorConfig::Postgres(config) | MonitorConfig::Mysql(config) => {
+                    assert_eq!(config.port, port);
+                    assert_eq!(config.database, "app");
+                    assert_eq!(config.username, "monitor");
+                    assert_eq!(config.password_env, "ILLUIN_TEST_DB_PASSWORD");
+                    assert!(config.tls);
+                }
+                _ => panic!("Expected SQL config"),
+            }
+            assert!(Config::parse(&format!("{content}query = \"DELETE FROM app\"\n")).is_err());
+            assert!(Config::parse(&format!("{content}password = \"super-secret\"\n")).is_err());
+        }
     }
 
     #[test]

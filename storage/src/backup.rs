@@ -4,8 +4,8 @@ use crate::sqlite::{parse_stored_timestamp, serde_err, SqliteStorage};
 use anyhow::{anyhow, ensure, Context};
 use illuin_core::{
     CheckDetails, Config, HourlyAggregate, IncidentCause, MaintenanceRecurrence, MaintenanceState,
-    MaintenanceWindow, Monitor, MonitorConfig, MonitorState, MonitorType, StartTlsProtocol,
-    StatusPage, StatusPageMonitor,
+    MaintenanceWindow, Monitor, MonitorConfig, MonitorState, MonitorType, SqlMonitorConfig,
+    StartTlsProtocol, StatusPage, StatusPageMonitor,
 };
 use rusqlite::Connection;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -150,6 +150,8 @@ pub enum BackupMonitorConfig {
         protocol: StartTlsProtocol,
         server_name: Option<String>,
     },
+    Postgres(SqlMonitorConfig),
+    Mysql(SqlMonitorConfig),
     Dns {
         host: String,
         record_type: illuin_core::DnsRecordType,
@@ -444,6 +446,8 @@ impl BackupMonitor {
                 | (MonitorType::Icmp, BackupMonitorConfig::Icmp { .. })
                 | (MonitorType::Tls, BackupMonitorConfig::Tls { .. })
                 | (MonitorType::StartTls, BackupMonitorConfig::StartTls { .. })
+                | (MonitorType::Postgres, BackupMonitorConfig::Postgres(_))
+                | (MonitorType::Mysql, BackupMonitorConfig::Mysql(_))
                 | (MonitorType::Dns, BackupMonitorConfig::Dns { .. })
                 | (MonitorType::Push, BackupMonitorConfig::Push { .. })
         );
@@ -535,6 +539,8 @@ impl BackupMonitorConfig {
                 protocol: *protocol,
                 server_name: server_name.clone(),
             },
+            MonitorConfig::Postgres(config) => Self::Postgres(config.clone()),
+            MonitorConfig::Mysql(config) => Self::Mysql(config.clone()),
             MonitorConfig::Dns {
                 host,
                 record_type,
@@ -616,6 +622,8 @@ impl BackupMonitorConfig {
                 protocol: *protocol,
                 server_name: server_name.clone(),
             },
+            Self::Postgres(config) => MonitorConfig::Postgres(config.clone()),
+            Self::Mysql(config) => MonitorConfig::Mysql(config.clone()),
             Self::Dns {
                 host,
                 record_type,
@@ -1621,6 +1629,82 @@ mod tests {
             exported.monitors[0].config,
             BackupMonitorConfig::StartTls { .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn sql_backup_round_trip_preserves_environment_names_without_secret_values() {
+        std::env::set_var("ILLUIN_TEST_DB_PASSWORD", "super-secret");
+        let sql_config = |port| SqlMonitorConfig {
+            host: "127.0.0.1".to_string(),
+            port,
+            database: "app".to_string(),
+            username: "monitor".to_string(),
+            password_env: "ILLUIN_TEST_DB_PASSWORD".to_string(),
+            tls: true,
+        };
+        for (monitor_type, config) in [
+            (
+                MonitorType::Postgres,
+                BackupMonitorConfig::Postgres(sql_config(5432)),
+            ),
+            (
+                MonitorType::Mysql,
+                BackupMonitorConfig::Mysql(sql_config(3306)),
+            ),
+        ] {
+            let current = Backup {
+                format_version: BACKUP_FORMAT_VERSION,
+                settings: BackupSettings::default(),
+                monitors: vec![BackupMonitor {
+                    id: id(MONITOR_ID),
+                    name: "SQL health".to_string(),
+                    monitor_type,
+                    config: config.clone(),
+                    interval_seconds: 60,
+                    timeout_seconds: 10,
+                    retries: 2,
+                    enabled: true,
+                    state: MonitorState::Up,
+                    group: None,
+                    tags: Vec::new(),
+                    created_at: timestamp("2024-01-01T00:00:00Z"),
+                    updated_at: timestamp("2024-01-01T00:00:00Z"),
+                }],
+                maintenance_windows: Vec::new(),
+                maintenance_states: Vec::new(),
+                status_pages: Vec::new(),
+                incidents: Vec::new(),
+                checks: Vec::new(),
+                aggregates: Vec::new(),
+            };
+
+            let json = current.to_json().unwrap();
+            assert!(json.contains("password_env"));
+            assert!(!json.contains("\"password\""));
+            assert!(!json.contains("super-secret"));
+            let decoded = Backup::from_json(&json).unwrap();
+            assert_eq!(decoded, current);
+            let restored = SqliteStorage::new_in_memory().await.unwrap();
+            restored.migrate().await.unwrap();
+            restored.restore_backup(decoded).await.unwrap();
+
+            let monitors = restored.list_monitors().await.unwrap();
+            assert_eq!(monitors.len(), 1);
+            assert_eq!(monitors[0].monitor_type, monitor_type);
+            match &monitors[0].config {
+                MonitorConfig::Postgres(config) | MonitorConfig::Mysql(config) => {
+                    assert_eq!(config.database, "app");
+                    assert_eq!(config.username, "monitor");
+                    assert_eq!(config.password_env, "ILLUIN_TEST_DB_PASSWORD");
+                    assert!(config.tls);
+                }
+                _ => panic!("expected SQL monitor"),
+            }
+            let exported = restored.export_backup().await.unwrap();
+            assert_eq!(exported.monitors[0].config, config);
+            assert!(!exported.to_json().unwrap().contains("super-secret"));
+        }
+        std::env::remove_var("ILLUIN_TEST_DB_PASSWORD");
     }
 
     #[test]

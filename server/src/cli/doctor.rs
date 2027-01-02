@@ -311,6 +311,9 @@ fn monitor_hosts(config: Option<&Config>) -> (Vec<String>, bool) {
                 | MonitorConfig::Tls { host, .. }
                 | MonitorConfig::StartTls { host, .. }
                 | MonitorConfig::Dns { host, .. } => hosts.push(host.clone()),
+                MonitorConfig::Postgres(config) | MonitorConfig::Mysql(config) => {
+                    hosts.push(config.host.clone());
+                }
                 MonitorConfig::Icmp { host, .. } => {
                     hosts.push(host.clone());
                     icmp_required = true;
@@ -689,6 +692,41 @@ protocol = "ldap"
         .unwrap();
         let (hosts, icmp_required) = monitor_hosts(Some(&config));
         assert_eq!(hosts, vec!["localhost".to_string()]);
+        assert!(!icmp_required);
+    }
+
+    #[test]
+    fn sql_hosts_are_included_without_exposing_credentials() {
+        let config = Config::parse(
+            r#"[[monitors]]
+name = "PostgreSQL"
+type = "postgres"
+host = "postgres.internal"
+port = 5432
+database = "app"
+username = "monitor"
+password_env = "POSTGRES_PASSWORD"
+
+[[monitors]]
+name = "MySQL"
+type = "mysql"
+host = "mysql.internal"
+port = 3306
+database = "app"
+username = "monitor"
+password_env = "MYSQL_PASSWORD"
+"#,
+        )
+        .unwrap();
+        let (hosts, icmp_required) = monitor_hosts(Some(&config));
+        assert_eq!(
+            hosts,
+            vec![
+                "mysql.internal".to_string(),
+                "postgres.internal".to_string()
+            ]
+        );
+        assert!(!hosts.iter().any(|host| host.contains("monitor")));
         assert!(!icmp_required);
     }
 

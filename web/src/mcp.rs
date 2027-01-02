@@ -383,6 +383,8 @@ impl MonitorDefinition {
             MonitorConfig::Icmp { .. } => MonitorType::Icmp,
             MonitorConfig::Tls { .. } => MonitorType::Tls,
             MonitorConfig::StartTls { .. } => MonitorType::StartTls,
+            MonitorConfig::Postgres(_) => MonitorType::Postgres,
+            MonitorConfig::Mysql(_) => MonitorType::Mysql,
             MonitorConfig::Dns { .. } => MonitorType::Dns,
             MonitorConfig::Push { .. } => MonitorType::Push,
         };
@@ -687,32 +689,36 @@ fn sanitized<T: Serialize>(value: &T, monitors: &[Monitor]) -> Result<Json<Value
 }
 
 fn monitor_secrets(monitor: &Monitor) -> Vec<String> {
-    let MonitorConfig::Http {
-        url,
-        basic_auth_user,
-        basic_auth_password,
-        headers,
-        ..
-    } = &monitor.config
-    else {
-        return Vec::new();
-    };
-
     let mut secrets = Vec::new();
-    if let Some(username) = basic_auth_user {
-        secrets.push(username.clone());
-    }
-    if let Some(password) = basic_auth_password {
-        secrets.push(password.clone());
-    }
-    secrets.extend(headers.iter().map(|(_, value)| value.clone()));
-    if let Ok(parsed) = Url::parse(url) {
-        if !parsed.username().is_empty() {
-            secrets.push(parsed.username().to_string());
+    match &monitor.config {
+        MonitorConfig::Http {
+            url,
+            basic_auth_user,
+            basic_auth_password,
+            headers,
+            ..
+        } => {
+            if let Some(username) = basic_auth_user {
+                secrets.push(username.clone());
+            }
+            if let Some(password) = basic_auth_password {
+                secrets.push(password.clone());
+            }
+            secrets.extend(headers.iter().map(|(_, value)| value.clone()));
+            if let Ok(parsed) = Url::parse(url) {
+                if !parsed.username().is_empty() {
+                    secrets.push(parsed.username().to_string());
+                }
+                if let Some(password) = parsed.password() {
+                    secrets.push(password.to_string());
+                }
+            }
         }
-        if let Some(password) = parsed.password() {
-            secrets.push(password.to_string());
+        MonitorConfig::Postgres(config) | MonitorConfig::Mysql(config) => {
+            secrets.push(config.username.clone());
+            secrets.push(config.password_env.clone());
         }
+        _ => {}
     }
     secrets.retain(|secret| !secret.is_empty());
     secrets
@@ -757,6 +763,8 @@ fn sensitive_key(key: &str) -> bool {
             | "headers"
             | "authorization"
             | "password"
+            | "password_env"
+            | "username"
             | "token"
             | "secret"
             | "api_key"
@@ -1243,6 +1251,49 @@ mod tests {
         assert_eq!(details["connect_ms"], 2);
         assert!(details["tls_ms"].is_null());
         assert_eq!(details["ttfb_ms"], 4);
+    }
+
+    #[test]
+    fn sql_monitor_credentials_are_redacted() {
+        for (monitor_type, config) in [
+            (
+                MonitorType::Postgres,
+                MonitorConfig::Postgres(illuin_core::SqlMonitorConfig {
+                    host: "127.0.0.1".to_string(),
+                    port: 5432,
+                    database: "app".to_string(),
+                    username: "secret-sql-user".to_string(),
+                    password_env: "SECRET_SQL_PASSWORD".to_string(),
+                    tls: true,
+                }),
+            ),
+            (
+                MonitorType::Mysql,
+                MonitorConfig::Mysql(illuin_core::SqlMonitorConfig {
+                    host: "127.0.0.1".to_string(),
+                    port: 3306,
+                    database: "app".to_string(),
+                    username: "secret-sql-user".to_string(),
+                    password_env: "SECRET_SQL_PASSWORD".to_string(),
+                    tls: true,
+                }),
+            ),
+        ] {
+            let monitor = Monitor {
+                monitor_type,
+                config,
+                ..test_monitor()
+            };
+            let input = json!({
+                "config": serde_json::to_value(&monitor.config).unwrap(),
+                "error": "secret-sql-user SECRET_SQL_PASSWORD"
+            });
+            let Json(value) = sanitized(&input, std::slice::from_ref(&monitor)).unwrap();
+            let output = value.to_string();
+            assert!(!output.contains("secret-sql-user"), "{output}");
+            assert!(!output.contains("SECRET_SQL_PASSWORD"), "{output}");
+            assert!(output.contains(REDACTED), "{output}");
+        }
     }
 
     #[tokio::test]

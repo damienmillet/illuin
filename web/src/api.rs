@@ -310,6 +310,8 @@ async fn create_monitor(
         illuin_core::MonitorConfig::Icmp { .. } => illuin_core::MonitorType::Icmp,
         illuin_core::MonitorConfig::Tls { .. } => illuin_core::MonitorType::Tls,
         illuin_core::MonitorConfig::StartTls { .. } => illuin_core::MonitorType::StartTls,
+        illuin_core::MonitorConfig::Postgres(_) => illuin_core::MonitorType::Postgres,
+        illuin_core::MonitorConfig::Mysql(_) => illuin_core::MonitorType::Mysql,
         illuin_core::MonitorConfig::Dns { .. } => illuin_core::MonitorType::Dns,
         illuin_core::MonitorConfig::Push { .. } => illuin_core::MonitorType::Push,
     };
@@ -1538,6 +1540,58 @@ mod tests {
 
         let response = send(&app, admin_request("DELETE", &monitor_uri, None)).await;
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn sql_monitor_rest_crud_uses_environment_names_and_rejects_custom_queries() {
+        let (app, _) = test_app().await;
+        for (monitor_type, port) in [("postgres", 5432), ("mysql", 3306)] {
+            let input = format!(
+                r#"{{"name":"SQL health","type":"{monitor_type}","host":"127.0.0.1","port":{port},"database":"app","username":"monitor","password_env":"ILLUIN_TEST_SQL_PASSWORD","tls":true,"interval_seconds":60,"timeout_seconds":10,"retries":1}}"#
+            );
+            let response = send(&app, admin_request("POST", "/api/monitors", Some(input))).await;
+            assert_eq!(response.status(), StatusCode::CREATED);
+            let mut created = read_json(response).await;
+            assert_eq!(created["monitor_type"], monitor_type);
+            assert_eq!(created["config"]["type"], monitor_type);
+            assert_eq!(
+                created["config"]["password_env"],
+                "ILLUIN_TEST_SQL_PASSWORD"
+            );
+            assert!(created["config"].get("password").is_none());
+            let id = created["id"].as_str().unwrap().to_string();
+            let monitor_uri = format!("/api/monitors/{id}");
+
+            let response = send(&app, admin_request("GET", &monitor_uri, None)).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let stored = read_json(response).await;
+            assert_eq!(stored["monitor_type"], monitor_type);
+            assert_eq!(stored["config"]["type"], monitor_type);
+
+            created["config"]["database"] = Value::String("updated".to_string());
+            created["config"]["tls"] = Value::Bool(false);
+            let response = send(
+                &app,
+                admin_request("PUT", &monitor_uri, Some(created.to_string())),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let updated = read_json(response).await;
+            assert_eq!(updated["config"]["database"], "updated");
+            assert_eq!(updated["config"]["tls"], false);
+
+            let invalid = format!(
+                r#"{{"name":"Invalid SQL","type":"{monitor_type}","host":"127.0.0.1","port":{port},"database":"app","username":"monitor","password_env":"ILLUIN_TEST_SQL_PASSWORD","query":"DELETE FROM app"}}"#
+            );
+            let response = send(&app, admin_request("POST", "/api/monitors", Some(invalid))).await;
+            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            let body = to_bytes(response.into_body(), 1024).await.unwrap();
+            let body = String::from_utf8_lossy(&body);
+            assert!(!body.contains("DELETE FROM app"));
+
+            let response = send(&app, admin_request("DELETE", &monitor_uri, None)).await;
+            assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        }
     }
 
     #[tokio::test]
