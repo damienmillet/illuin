@@ -158,3 +158,14 @@ service = "example.health"
 tls = true
 interval_seconds = 60
 timeout_seconds = 2
+
+# Read-only RFC 5905 clock-offset measurement. port and max_offset_ms are optional;
+# they default to 123 and 100 respectively. Illuin never sets the system clock.
+[[monitors]]
+name = "NTP Clock Drift"
+type = "ntp"
+host = "ntp.example.com"
+port = 123
+max_offset_ms = 100.0
+interval_seconds = 60
+timeout_seconds = 2

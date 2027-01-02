@@ -5,7 +5,7 @@ use anyhow::{anyhow, ensure, Context};
 use illuin_core::{
     CheckDetails, Config, GrpcMonitorConfig, HourlyAggregate, IncidentCause, MaintenanceRecurrence,
     MaintenanceState, MaintenanceWindow, Monitor, MonitorConfig, MonitorState, MonitorType,
-    SqlMonitorConfig, StartTlsProtocol, StatusPage, StatusPageMonitor,
+    NtpMonitorConfig, SqlMonitorConfig, StartTlsProtocol, StatusPage, StatusPageMonitor,
 };
 use rusqlite::Connection;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -153,6 +153,7 @@ pub enum BackupMonitorConfig {
     Postgres(SqlMonitorConfig),
     Mysql(SqlMonitorConfig),
     Grpc(GrpcMonitorConfig),
+    Ntp(NtpMonitorConfig),
     Dns {
         host: String,
         record_type: illuin_core::DnsRecordType,
@@ -452,6 +453,7 @@ impl BackupMonitor {
                 | (MonitorType::Postgres, BackupMonitorConfig::Postgres(_))
                 | (MonitorType::Mysql, BackupMonitorConfig::Mysql(_))
                 | (MonitorType::Grpc, BackupMonitorConfig::Grpc(_))
+                | (MonitorType::Ntp, BackupMonitorConfig::Ntp(_))
                 | (MonitorType::Dns, BackupMonitorConfig::Dns { .. })
                 | (MonitorType::Push, BackupMonitorConfig::Push { .. })
         );
@@ -546,6 +548,7 @@ impl BackupMonitorConfig {
             MonitorConfig::Postgres(config) => Self::Postgres(config.clone()),
             MonitorConfig::Mysql(config) => Self::Mysql(config.clone()),
             MonitorConfig::Grpc(config) => Self::Grpc(config.clone()),
+            MonitorConfig::Ntp(config) => Self::Ntp(config.clone()),
             MonitorConfig::Udp(_) => {
                 return Err(invalid_data(
                     "UDP monitors are excluded from secret-free JSON backups because payloads may contain credentials; use a protected SQLite file copy",
@@ -635,6 +638,7 @@ impl BackupMonitorConfig {
             Self::Postgres(config) => MonitorConfig::Postgres(config.clone()),
             Self::Mysql(config) => MonitorConfig::Mysql(config.clone()),
             Self::Grpc(config) => MonitorConfig::Grpc(config.clone()),
+            Self::Ntp(config) => MonitorConfig::Ntp(config.clone()),
             Self::Dns {
                 host,
                 record_type,
@@ -1666,6 +1670,32 @@ mod tests {
             match decoded.to_core() {
                 MonitorConfig::Grpc(restored) => assert_eq!(restored, config),
                 _ => panic!("expected gRPC config"),
+            }
+        }
+    }
+
+    #[test]
+    fn ntp_backup_round_trip_preserves_threshold_and_defaults() {
+        for config in [
+            illuin_core::NtpMonitorConfig {
+                host: "127.0.0.1".to_string(),
+                port: 123,
+                max_offset_ms: 100.0,
+            },
+            illuin_core::NtpMonitorConfig {
+                host: "ntp.internal".to_string(),
+                port: 1123,
+                max_offset_ms: 25.5,
+            },
+        ] {
+            let core = MonitorConfig::Ntp(config.clone());
+            let backup = BackupMonitorConfig::from_core(&core).unwrap();
+            let json = serde_json::to_string(&backup).unwrap();
+            let decoded: BackupMonitorConfig = serde_json::from_str(&json).unwrap();
+            assert_eq!(decoded, backup);
+            match decoded.to_core() {
+                MonitorConfig::Ntp(restored) => assert_eq!(restored, config),
+                _ => panic!("expected NTP config"),
             }
         }
     }

@@ -7,6 +7,9 @@ mod grpc_tests;
 pub mod http;
 pub mod icmp;
 pub mod mysql;
+pub mod ntp;
+#[cfg(test)]
+mod ntp_tests;
 pub mod postgres;
 mod sql;
 #[cfg(test)]
@@ -55,6 +58,7 @@ pub fn create_checker(monitor: &Monitor) -> Box<dyn Checker> {
         illuin_core::MonitorConfig::Mysql(_) => Box::new(mysql::MysqlChecker::new()),
         illuin_core::MonitorConfig::Udp(_) => Box::new(udp::UdpChecker::new()),
         illuin_core::MonitorConfig::Grpc(_) => Box::new(grpc::GrpcChecker::new()),
+        illuin_core::MonitorConfig::Ntp(_) => Box::new(ntp::NtpChecker::new()),
         illuin_core::MonitorConfig::Dns { .. } => Box::new(dns::DnsChecker::new()),
         illuin_core::MonitorConfig::Push { .. } => Box::new(UnavailableChecker),
     }

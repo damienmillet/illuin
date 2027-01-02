@@ -13,13 +13,13 @@ use axum::{
 };
 use illuin_core::{
     DnsRecordType, GrpcMonitorConfig, Monitor, MonitorConfig, MonitorState, MonitorType,
-    SqlMonitorConfig, StartTlsProtocol, UdpEncoding, UdpMonitorConfig,
+    NtpMonitorConfig, SqlMonitorConfig, StartTlsProtocol, UdpEncoding, UdpMonitorConfig,
 };
 use serde::Deserialize;
 use std::collections::HashMap;
 use uuid::Uuid;
 
-const SUPPORTED_TYPES: [MonitorType; 11] = [
+const SUPPORTED_TYPES: [MonitorType; 12] = [
     MonitorType::Http,
     MonitorType::Tcp,
     MonitorType::Icmp,
@@ -29,6 +29,7 @@ const SUPPORTED_TYPES: [MonitorType; 11] = [
     MonitorType::Mysql,
     MonitorType::Udp,
     MonitorType::Grpc,
+    MonitorType::Ntp,
     MonitorType::Dns,
     MonitorType::Push,
 ];
@@ -169,6 +170,11 @@ impl FormValues {
                 values.insert("port", "50051");
                 values.insert("service", "");
             }
+            MonitorType::Ntp => {
+                values.insert("host", "");
+                values.insert("port", "123");
+                values.insert("max_offset_ms", "100");
+            }
             MonitorType::Dns => {
                 values.insert("host", "");
                 values.insert("record_type", "A");
@@ -178,7 +184,6 @@ impl FormValues {
             MonitorType::Push => {
                 values.insert("grace_seconds", "30");
             }
-            _ => {}
         }
         values
     }
@@ -312,6 +317,11 @@ impl FormValues {
                 if config.tls {
                     values.insert("tls", "on");
                 }
+            }
+            MonitorConfig::Ntp(config) => {
+                values.insert("host", config.host.clone());
+                values.insert("port", config.port.to_string());
+                values.insert("max_offset_ms", config.max_offset_ms.to_string());
             }
             MonitorConfig::Dns {
                 host,
@@ -544,6 +554,11 @@ fn build_config(
             service: values.optional("service").unwrap_or_default(),
             tls: values.checked("tls"),
         })),
+        MonitorType::Ntp => Ok(MonitorConfig::Ntp(NtpMonitorConfig {
+            host: values.required("host")?,
+            port: values.parse_or("port", 123)?,
+            max_offset_ms: values.parse_or("max_offset_ms", 100.0)?,
+        })),
         MonitorType::Dns => {
             let record_type = match values.get("record_type") {
                 "A" => DnsRecordType::A,
@@ -562,7 +577,6 @@ fn build_config(
         MonitorType::Push => Ok(MonitorConfig::Push {
             grace_seconds: values.parse_or("grace_seconds", 30)?,
         }),
-        _ => Err("unsupported monitor type".to_string()),
     }
 }
 
@@ -615,6 +629,15 @@ fn input(label: &str, name: &str, value: &str, kind: &str) -> String {
         "<label><span>{}</span><input type=\"{}\" name=\"{}\" value=\"{}\"></label>",
         escape_html(label),
         escape_html(kind),
+        escape_html(name),
+        escape_html(value)
+    )
+}
+
+fn decimal_input(label: &str, name: &str, value: &str) -> String {
+    format!(
+        "<label><span>{}</span><input type=\"number\" step=\"any\" inputmode=\"decimal\" name=\"{}\" value=\"{}\"></label>",
+        escape_html(label),
         escape_html(name),
         escape_html(value)
     )
@@ -853,6 +876,16 @@ fn config_fields(monitor_type: MonitorType, values: &FormValues, is_edit: bool) 
             ),
             checkbox("Require verified TLS", "tls", values.checked("tls"))
         ),
+        MonitorType::Ntp => format!(
+            "<h2>NTP clock drift</h2>{}{}{}",
+            input("Host", "host", values.get("host"), "text"),
+            input("Port", "port", values.get("port"), "number"),
+            decimal_input(
+                "Maximum absolute offset in milliseconds",
+                "max_offset_ms",
+                values.get("max_offset_ms")
+            )
+        ),
         MonitorType::Dns => format!(
             "<h2>DNS</h2>{}{}{}{}",
             input("Host", "host", values.get("host"), "text"),
@@ -884,7 +917,6 @@ fn config_fields(monitor_type: MonitorType, values: &FormValues, is_edit: bool) 
                 "number"
             )
         ),
-        _ => String::new(),
     }
 }
 
@@ -930,7 +962,9 @@ fn render_form(
         safe_values.insert("username", "");
         safe_values.insert("password_env", "");
     }
-    if monitor_type == MonitorType::Grpc && !host_safe_to_display(safe_values.get("host")) {
+    if matches!(monitor_type, MonitorType::Grpc | MonitorType::Ntp)
+        && !host_safe_to_display(safe_values.get("host"))
+    {
         safe_values.insert("host", "");
     }
     if monitor_type == MonitorType::Udp {
@@ -1402,6 +1436,13 @@ mod tests {
                     ("tls", "on"),
                 ]);
             }
+            "ntp" => {
+                fields.extend([
+                    ("host", "127.0.0.1"),
+                    ("port", "123"),
+                    ("max_offset_ms", "25.5"),
+                ]);
+            }
             "dns" => {
                 fields.extend([
                     ("host", "example.com"),
@@ -1442,8 +1483,8 @@ mod tests {
     async fn all_supported_types_can_be_created() {
         let (state, storage) = test_state().await;
         for monitor_type in [
-            "http", "tcp", "icmp", "tls", "starttls", "postgres", "mysql", "udp", "grpc", "dns",
-            "push",
+            "http", "tcp", "icmp", "tls", "starttls", "postgres", "mysql", "udp", "grpc", "ntp",
+            "dns", "push",
         ] {
             let response = send(
                 &state,
@@ -1465,7 +1506,7 @@ mod tests {
         }
 
         let monitors = storage.list_monitors().await.unwrap();
-        assert_eq!(monitors.len(), 11);
+        assert_eq!(monitors.len(), 12);
         for monitor_type in SUPPORTED_TYPES {
             assert!(monitors
                 .iter()
@@ -1482,6 +1523,17 @@ mod tests {
             } => assert_eq!(*jitter_tolerance_ms, Some(25)),
             _ => unreachable!(),
         }
+        let ntp = monitors
+            .iter()
+            .find(|monitor| monitor.monitor_type == MonitorType::Ntp)
+            .unwrap();
+        match &ntp.config {
+            MonitorConfig::Ntp(config) => {
+                assert_eq!(config.port, 123);
+                assert_eq!(config.max_offset_ms, 25.5);
+            }
+            _ => unreachable!(),
+        }
         let push = monitors
             .iter()
             .find(|monitor| monitor.monitor_type == MonitorType::Push)
@@ -1494,6 +1546,21 @@ mod tests {
         let (state, storage) = test_state().await;
         let body = create_body("starttls", "Sensitive")
             .replace("host=example.com", "host=user%3Asuper-secret%40example.com");
+        let response = send(&state, request(Method::POST, "/monitors", body, None)).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = response_body(response).await;
+        assert!(!body.contains("super-secret"));
+        assert!(!body.contains("user:"));
+        assert!(!body.contains("user%3A"));
+        assert!(body.contains("name=\"host\" value=\"\""));
+        assert!(storage.list_monitors().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn ntp_validation_errors_do_not_reflect_sensitive_hosts() {
+        let (state, storage) = test_state().await;
+        let body = create_body("ntp", "Sensitive")
+            .replace("host=127.0.0.1", "host=user%3Asuper-secret%40example.com");
         let response = send(&state, request(Method::POST, "/monitors", body, None)).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let body = response_body(response).await;

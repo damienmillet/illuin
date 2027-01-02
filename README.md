@@ -26,6 +26,7 @@ Self-hosted uptime monitor and status pages in Rust. A single static binary, zer
 - **PostgreSQL/MySQL monitoring** — authenticated `SELECT 1` health queries with optional verified TLS
 - **UDP monitoring** — text/hex request payloads with exact response validation or explicit send-only mode
 - **gRPC health monitoring** — standard `grpc.health.v1.Health/Check` with named services and optional verified TLS
+- **NTP clock-drift monitoring** — read-only RFC 5905 offset measurements with configurable absolute thresholds
 - **SQLite embedded** — WAL mode, zero configuration
 - **REST API** — everything controllable via API
 - **MCP server** — scoped monitoring tools for AI agents over Streamable HTTP
@@ -536,6 +537,27 @@ Only `SERVING` is healthy. `NOT_SERVING`, `UNKNOWN`, `SERVICE_UNKNOWN`, unrecogn
 
 gRPC integrates with checker dispatch, retries, incidents, notifications, SQLite, JSON backup, REST, MCP, dashboard forms, and doctor DNS diagnostics. Backup preserves the host, port, optional service name, and TLS flag as operational topology, so backup files still require protection. Automated tests use the real Tonic client and generated health service against ephemeral loopback fixtures only.
 
+## NTP Clock-Drift Monitors
+
+NTP monitors perform one read-only RFC 5905 client exchange over UDP and never set or discipline the system clock. Set `host` and optionally `port` (default `123`) and `max_offset_ms` (default `100`). The threshold is a finite, non-negative number of milliseconds and accepts fractional values. The existing `timeout_seconds` bounds DNS resolution, socket setup, send, and response waiting.
+
+```toml
+[[monitors]]
+name = "NTP Clock Drift"
+type = "ntp"
+host = "ntp.example.com"
+port = 123
+max_offset_ms = 100.0
+interval_seconds = 60
+timeout_seconds = 2
+```
+
+The client sends a 48-byte version-4, mode-3 request with a transmit timestamp. A healthy response must come from the configured socket address, contain exactly 48 bytes, use version 4 and server mode 4, repeat the request's originate timestamp, have a leap indicator other than `3`, use stratum `1` through `15`, and contain nonzero, chronological receive/transmit timestamps. These checks reject malformed, unsynchronized, replayed, and spoofed-origin responses; they are not cryptographic NTS authentication.
+
+Illuin calculates offset as `((t2 - t1) + (t3 - t4)) / 2` and round trip as `(t4 - t1) - (t3 - t2)`. Details report `ntp_offset_ms`, `ntp_round_trip_ms`, `ntp_stratum`, and `ntp_max_abs_offset_ms`. An absolute offset equal to the threshold passes; a larger offset fails with the distinct `clock_drift` cause. Timeout, DNS/network, and malformed-response failures remain separate. This is a single-sample measurement, not a disciplined clock: network asymmetry and local clock adjustments affect accuracy.
+
+NTP integrates with checker dispatch, retries, incidents, notifications, SQLite, JSON backup, REST, MCP, dashboard forms, and doctor DNS diagnostics. Backup preserves host, port, and threshold as operational topology. Automated tests use deterministic read-only clock samples and ephemeral loopback UDP fixtures only; no public NTP pool is contacted.
+
 ## DNS Monitors
 
 DNS monitors resolve `A`, `AAAA`, `CNAME`, and `TXT` records through the system resolver or an optional custom resolver. Set `record_type` to one of those four values and `host` to the name to query. `timeout_seconds` and `retries` use the same check and incident lifecycle as the other active monitor types.
@@ -861,7 +883,7 @@ illuin backup restore --config /etc/illuin/illuin.toml \
 
 Format version `1` contains `settings`, `monitors`, `maintenance_windows`, `maintenance_states`, `status_pages`, `incidents`, `checks`, and `aggregates`. Monitor IDs, check IDs, incident/page/window IDs, timestamps, states, groups, tags, page associations and display order, maintenance settings, check timings, and hourly aggregates are preserved. Monitor intervals, timeouts, retries, enabled state, and other non-secret monitor settings are included. The `settings` object carries non-secret runtime values for retention days, reminder interval, server host, and server port; restored values are stored in `app_settings` and applied at startup, while explicit CLI flags and environment variables retain priority. Groups are represented by the existing monitor/maintenance group fields; there is no separate group table.
 
-The format deliberately excludes users, sessions, password hashes, API tokens, push tokens, notification credentials, and notification-delivery history. Raw check errors, `CheckDetails.extra`, and incident messages are also omitted because they can contain URLs or credentials. HTTP basic-auth fields and all headers are omitted. HTTP URLs are exported without userinfo, query strings, or fragments; restore rejects credential-bearing URLs rather than silently accepting them. PostgreSQL/MySQL configuration retains the host, database, username, TLS flag, and `password_env` variable name, but never a password value. gRPC configuration retains the host, port, optional service name, and TLS flag as operational topology. JSON export is refused while any UDP monitor exists because its payload and expected response can contain credentials; JSON restore also rejects those fields. Use a protected stopped-service SQLite file copy for UDP disaster recovery. Consequently, this is a portable non-secret backup, not a byte-for-byte SQLite copy or a secret/session portability mechanism.
+The format deliberately excludes users, sessions, password hashes, API tokens, push tokens, notification credentials, and notification-delivery history. Raw check errors, `CheckDetails.extra`, and incident messages are also omitted because they can contain URLs or credentials. HTTP basic-auth fields and all headers are omitted. HTTP URLs are exported without userinfo, query strings, or fragments; restore rejects credential-bearing URLs rather than silently accepting them. PostgreSQL/MySQL configuration retains the host, database, username, TLS flag, and `password_env` variable name, but never a password value. gRPC configuration retains the host, port, optional service name, and TLS flag as operational topology. NTP configuration retains the host, port, and maximum absolute offset threshold. JSON export is refused while any UDP monitor exists because its payload and expected response can contain credentials; JSON restore also rejects those fields. Use a protected stopped-service SQLite file copy for UDP disaster recovery. Consequently, this is a portable non-secret backup, not a byte-for-byte SQLite copy or a secret/session portability mechanism.
 
 The TOML file is not rewritten. Database paths, admin tokens, and notification-channel definitions are not portable; notification channels and their credentials must be copied or reconfigured separately. Non-secret runtime settings present in the TOML are included in `settings` when they are not already stored in `app_settings`. After restoring, reconfigure required HTTP credentials/headers and notification secrets, restore the environment variables referenced by SQL `password_env` names, create the first owner with `illuin user add`, rotate push tokens and create new scoped API tokens as needed, then restart and run `illuin doctor` and `illuin check`. A restored database has no users and therefore starts in setup mode until an owner is created; do not expose it publicly before completing this step.
 

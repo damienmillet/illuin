@@ -967,6 +967,7 @@ fn row_to_monitor(row: &rusqlite::Row) -> rusqlite::Result<Monitor> {
         "mysql" => MonitorType::Mysql,
         "udp" => MonitorType::Udp,
         "grpc" => MonitorType::Grpc,
+        "ntp" => MonitorType::Ntp,
         _ => MonitorType::Http,
     };
 
@@ -1006,6 +1007,7 @@ fn row_to_check_result(row: &rusqlite::Row) -> rusqlite::Result<CheckResult> {
         "json_assertion" => IncidentCause::JsonAssertion,
         "banner_mismatch" => IncidentCause::BannerMismatch,
         "packet_loss" => IncidentCause::PacketLoss,
+        "clock_drift" => IncidentCause::ClockDrift,
         "response_mismatch" => IncidentCause::ResponseMismatch,
         _ => IncidentCause::Unknown,
     });
@@ -1060,6 +1062,7 @@ fn row_to_incident(row: &rusqlite::Row) -> rusqlite::Result<Incident> {
         "json_assertion" => IncidentCause::JsonAssertion,
         "banner_mismatch" => IncidentCause::BannerMismatch,
         "packet_loss" => IncidentCause::PacketLoss,
+        "clock_drift" => IncidentCause::ClockDrift,
         "response_mismatch" => IncidentCause::ResponseMismatch,
         _ => IncidentCause::Unknown,
     };
@@ -1429,6 +1432,49 @@ mod tests {
             }
             _ => unreachable!(),
         }
+    }
+
+    #[tokio::test]
+    async fn ntp_config_and_clock_drift_cause_survive_storage_roundtrip() {
+        let storage = SqliteStorage::new_in_memory().await.unwrap();
+        storage.migrate().await.unwrap();
+        let monitor = Monitor {
+            id: Uuid::new_v4(),
+            name: "NTP clock".to_string(),
+            monitor_type: MonitorType::Ntp,
+            config: MonitorConfig::Ntp(illuin_core::NtpMonitorConfig {
+                host: "127.0.0.1".to_string(),
+                port: 123,
+                max_offset_ms: 25.5,
+            }),
+            interval_seconds: 60,
+            timeout_seconds: 2,
+            retries: 1,
+            enabled: true,
+            group: None,
+            tags: Vec::new(),
+        };
+        storage.create_monitor(&monitor).await.unwrap();
+        storage
+            .record_check(&CheckResult::failure(
+                monitor.id,
+                7,
+                "NTP clock drift".to_string(),
+                IncidentCause::ClockDrift,
+                CheckDetails::default(),
+            ))
+            .await
+            .unwrap();
+
+        let stored = storage.get_monitor(monitor.id).await.unwrap().unwrap();
+        assert_eq!(stored.monitor_type, MonitorType::Ntp);
+        match stored.config {
+            MonitorConfig::Ntp(config) => assert_eq!(config.max_offset_ms, 25.5),
+            _ => unreachable!(),
+        }
+        let checks = storage.get_checks(monitor.id, 10).await.unwrap();
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].cause, Some(IncidentCause::ClockDrift));
     }
 
     #[tokio::test]
