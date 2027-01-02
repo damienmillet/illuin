@@ -452,22 +452,78 @@ fn render_page(
 <html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>{page_title}</title><script src="/assets/htmx.min.js" defer></script>
 <style>
-:root {{ color-scheme:light dark; }} * {{ box-sizing:border-box; }} body {{ font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; padding:2rem; max-width:1200px; margin:auto; }}
-a {{ color:#2563eb; }} :focus-visible {{ outline:3px solid #2563eb; outline-offset:3px; }} .auth-bar {{ display:flex; justify-content:flex-end; gap:1rem; color:#888; }} .link-button {{ border:0; background:none; color:#2563eb; cursor:pointer; text-decoration:underline; }}
-.setup-banner {{ border:1px solid #f59e0b; background:#fef3c7; color:#92400e; padding:1rem; margin:1rem 0; }}
-.filters {{ display:grid; grid-template-columns:2fr 1fr 1fr auto; gap:12px; align-items:end; padding:16px; margin:20px 0; border:1px solid #ddd; border-radius:8px; }}
-.filters label {{ display:grid; gap:4px; font-size:.85rem; font-weight:600; }} .filters input,.filters select,.filters button {{ padding:8px; font:inherit; }}
-.refresh-controls {{ display:flex; gap:16px; align-items:center; margin:20px 0; }} .refresh-controls p {{ flex:1; }} .button {{ display:inline-block; border:1px solid #2563eb; border-radius:4px; padding:8px 12px; text-decoration:none; white-space:nowrap; }}
+:root {{
+  color-scheme:light;
+  --ink:#000000;
+  --paper:#ffffff;
+  --panel:#ffffff;
+  --muted:#667085;
+  --accent:#2563eb;
+  --on-accent:#ffffff;
+  --line:#dddddd;
+  --control-border:#767676;
+  --focus:#2563eb;
+  --neutral-ink:#000000;
+  --neutral-bg:#e5e7eb;
+  --up-ink:#166534;
+  --up-bg:#dcfce7;
+  --down-ink:#991b1b;
+  --down-bg:#fee2e2;
+  --warning-ink:#92400e;
+  --warning-bg:#fef3c7;
+}}
+* {{ box-sizing:border-box; }}
+body {{ font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif; padding:2rem; max-width:1200px; margin:auto; background:var(--paper); color:var(--ink); }}
+a {{ color:var(--accent); }}
+:focus-visible {{ outline:3px solid var(--focus); outline-offset:3px; }}
+button {{ padding:8px 12px; border:1px solid var(--accent); border-radius:4px; background:var(--accent); color:var(--on-accent); font:inherit; cursor:pointer; }}
+.auth-bar {{ display:flex; flex-wrap:wrap; justify-content:flex-end; gap:1rem; color:var(--muted); }}
+.link-button {{ border:0; border-radius:0; padding:0; background:none; color:var(--accent); cursor:pointer; text-decoration:underline; }}
+.setup-banner {{ border:1px solid var(--warning-ink); background:var(--warning-bg); color:var(--warning-ink); padding:1rem; margin:1rem 0; }}
+.filters {{ display:grid; grid-template-columns:2fr 1fr 1fr auto; gap:12px; align-items:end; padding:16px; margin:20px 0; border:1px solid var(--line); border-radius:8px; background:var(--panel); }}
+.filters label {{ display:grid; gap:4px; font-size:.85rem; font-weight:600; }}
+.filters input,.filters select {{ padding:8px; border:1px solid var(--control-border); border-radius:4px; background:var(--paper); color:var(--ink); font:inherit; }}
+.filters button {{ padding:8px; }}
+.refresh-controls {{ display:flex; gap:16px; align-items:center; margin:20px 0; }}
+.refresh-controls p {{ flex:1; }}
+.button {{ display:inline-block; border:1px solid var(--accent); border-radius:4px; padding:8px 12px; background:var(--panel); color:var(--accent); text-decoration:none; white-space:nowrap; }}
 .visually-hidden {{ position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }}
-.monitor-group {{ margin-top:24px; }} .monitor-group h2 {{ font-size:1rem; border-bottom:1px solid #ddd; padding-bottom:8px; }}
+.monitor-group {{ margin-top:24px; }}
+.monitor-group h2 {{ font-size:1rem; border-bottom:1px solid var(--line); padding-bottom:8px; }}
 .monitor-grid {{ display:grid; gap:1rem; grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); }}
-.monitor-card {{ border:1px solid #ddd; border-left-width:4px; border-radius:8px; padding:1rem; }} .monitor-card.up {{ border-left-color:#22c55e; }} .monitor-card.down {{ border-left-color:#ef4444; }}
-.monitor-card.degraded,.monitor-card.maintenance {{ border-left-color:#f59e0b; }} .monitor-card.paused {{ border-left-color:#888; }}
-.monitor-name {{ font-weight:600; overflow-wrap:anywhere; }} .monitor-type,.monitor-tags {{ font-size:.85rem; color:#888; overflow-wrap:anywhere; }}
-.status-badge {{ display:inline-block; padding:.15rem .5rem; border-radius:4px; font-size:.75rem; font-weight:600; text-transform:uppercase; background:#e5e7eb; }}
-.status-badge.up {{ background:#dcfce7; color:#166534; }} .status-badge.down {{ background:#fee2e2; color:#991b1b; }} .status-badge.degraded,.status-badge.maintenance {{ background:#fef3c7; color:#92400e; }}
-.empty-results {{ padding:24px; border:1px dashed #888; }}
-@media(max-width:800px) {{ .filters {{ grid-template-columns:1fr; }} .refresh-controls {{ align-items:flex-start; flex-direction:column; }} }} @media(prefers-color-scheme:dark) {{ .monitor-card,.filters {{ border-color:#333; }} }}
+.monitor-card {{ border:1px solid var(--line); border-left-width:4px; border-radius:8px; padding:1rem; background:var(--panel); color:var(--ink); }}
+.monitor-card.up {{ border-left-color:var(--up-ink); }}
+.monitor-card.down {{ border-left-color:var(--down-ink); }}
+.monitor-card.degraded,.monitor-card.maintenance {{ border-left-color:var(--warning-ink); }}
+.monitor-card.paused {{ border-left-color:var(--muted); }}
+.monitor-name {{ font-weight:600; overflow-wrap:anywhere; }}
+.monitor-type,.monitor-tags {{ font-size:.85rem; color:var(--muted); overflow-wrap:anywhere; }}
+.status-badge {{ display:inline-block; padding:.15rem .5rem; border-radius:4px; background:var(--neutral-bg); color:var(--neutral-ink); font-size:.75rem; font-weight:600; text-transform:uppercase; }}
+.status-badge.up {{ background:var(--up-bg); color:var(--up-ink); }}
+.status-badge.down {{ background:var(--down-bg); color:var(--down-ink); }}
+.status-badge.degraded,.status-badge.maintenance {{ background:var(--warning-bg); color:var(--warning-ink); }}
+.empty-results {{ padding:24px; border:1px dashed var(--control-border); background:var(--panel); }}
+@media(max-width:800px) {{ body {{ padding:1rem; }} .filters {{ grid-template-columns:1fr; }} .refresh-controls {{ align-items:flex-start; flex-direction:column; }} .monitor-grid {{ grid-template-columns:1fr; }} }}
+@media(prefers-color-scheme:dark) {{ :root {{
+  color-scheme:dark;
+  --ink:#e7efea;
+  --paper:#111a1d;
+  --panel:#1b292c;
+  --muted:#a8b8b5;
+  --accent:#6fd3b5;
+  --on-accent:#102a2d;
+  --line:#3c4b4d;
+  --control-border:#a8b8b5;
+  --focus:#ffd166;
+  --neutral-ink:#f2f5f3;
+  --neutral-bg:#2b383b;
+  --up-ink:#a9e7cd;
+  --up-bg:#173d32;
+  --down-ink:#ffb4ae;
+  --down-bg:#4a2324;
+  --warning-ink:#f0d59d;
+  --warning-bg:#44351d;
+}} }}
 </style></head><body><h1>{heading}</h1><p>{subtitle}</p>{auth_bar}{create_link}
 <p><a href="/dashboard/status-pages">{manage_status_pages}</a></p>
 <form class="filters" method="get" action="/">
@@ -561,6 +617,119 @@ mod tests {
         let html = render_groups(&[(paused, MonitorState::Up)], false);
         assert!(html.contains("Paused"));
         assert!(html.contains("monitor-card paused"));
+    }
+
+    fn palette(html: &str, dark: bool) -> std::collections::BTreeMap<String, String> {
+        let style = html
+            .split("<style>")
+            .nth(1)
+            .unwrap()
+            .split("</style>")
+            .next()
+            .unwrap();
+        let root = if dark {
+            style
+                .split("@media(prefers-color-scheme:dark)")
+                .nth(1)
+                .unwrap()
+                .split(":root {")
+                .nth(1)
+                .unwrap()
+        } else {
+            style.split(":root {").nth(1).unwrap()
+        };
+        root.split('}')
+            .next()
+            .unwrap()
+            .split(';')
+            .filter_map(|declaration| {
+                let (name, value) = declaration.split_once(':')?;
+                let name = name.trim();
+                name.starts_with("--")
+                    .then(|| (name.to_string(), value.trim().to_string()))
+            })
+            .collect()
+    }
+
+    fn luminance(hex: &str) -> f64 {
+        let channels = [1, 3, 5].map(|index| {
+            let value = u8::from_str_radix(&hex[index..index + 2], 16).unwrap() as f64 / 255.0;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        });
+        0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+    }
+
+    fn contrast(first: &str, second: &str) -> f64 {
+        let first = luminance(first);
+        let second = luminance(second);
+        let (lighter, darker) = if first >= second {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        (lighter + 0.05) / (darker + 0.05)
+    }
+
+    #[test]
+    fn dashboard_palettes_meet_wcag_contrast_in_light_and_dark() {
+        let monitor = monitor();
+        let html = render_page(
+            &AuthContext::SetupMode,
+            std::slice::from_ref(&monitor),
+            &[(monitor.clone(), MonitorState::Up)],
+            &DashboardQuery::default(),
+        );
+        assert!(html.contains("@media(prefers-color-scheme:dark)"));
+
+        for dark in [false, true] {
+            let palette = palette(&html, dark);
+            for key in [
+                "--ink",
+                "--paper",
+                "--panel",
+                "--muted",
+                "--accent",
+                "--on-accent",
+                "--focus",
+                "--control-border",
+                "--neutral-ink",
+                "--neutral-bg",
+                "--up-ink",
+                "--up-bg",
+                "--down-ink",
+                "--down-bg",
+                "--warning-ink",
+                "--warning-bg",
+            ] {
+                assert!(palette.contains_key(key), "missing {key} (dark={dark})");
+            }
+            let color = |key: &str| palette.get(key).unwrap().as_str();
+            for (foreground, background, minimum) in [
+                ("--ink", "--paper", 4.5),
+                ("--ink", "--panel", 4.5),
+                ("--muted", "--paper", 4.5),
+                ("--muted", "--panel", 4.5),
+                ("--accent", "--paper", 4.5),
+                ("--accent", "--panel", 4.5),
+                ("--on-accent", "--accent", 4.5),
+                ("--focus", "--paper", 3.0),
+                ("--control-border", "--paper", 3.0),
+                ("--neutral-ink", "--neutral-bg", 4.5),
+                ("--up-ink", "--up-bg", 4.5),
+                ("--down-ink", "--down-bg", 4.5),
+                ("--warning-ink", "--warning-bg", 4.5),
+            ] {
+                let ratio = contrast(color(foreground), color(background));
+                assert!(
+                    ratio >= minimum,
+                    "{foreground} on {background} is {ratio:.2}:1, expected {minimum}:1 (dark={dark})"
+                );
+            }
+        }
     }
 
     #[test]
