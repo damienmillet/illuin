@@ -895,8 +895,10 @@ This script:
 - Generates `/etc/illuin/illuin.env` with random admin and MCP tokens
 - Creates data directory at `/var/lib/illuin/`
 - Creates a system user `illuin`
-- Installs and enables a systemd service
+- Downloads the systemd unit from the same selected release and reloads systemd when `/etc/systemd/system` exists
 - Grants `CAP_NET_RAW` for ICMP ping
+
+Set `ILLUIN_VERSION` in the `sh` environment to pin both downloads to one release. The script prints the `systemctl enable --now illuin` command but does not enable or start the service itself.
 
 #### Manual install (systemd)
 
