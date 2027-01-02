@@ -123,6 +123,7 @@ impl MonitorEntry {
             MonitorConfig::Mysql(_) => MonitorType::Mysql,
             MonitorConfig::Udp(_) => MonitorType::Udp,
             MonitorConfig::Grpc(_) => MonitorType::Grpc,
+            MonitorConfig::Ntp(_) => MonitorType::Ntp,
             MonitorConfig::Dns { .. } => MonitorType::Dns,
             MonitorConfig::Push { .. } => MonitorType::Push,
         };
@@ -1049,6 +1050,39 @@ timeout_seconds = 2
             "{errors:?}"
         );
         assert!(!format!("{errors:?}").contains("super secret"));
+    }
+
+    #[test]
+    fn test_parse_ntp_monitor_and_reject_invalid_thresholds_with_line_numbers() {
+        let content = r#"[[monitors]]
+name = "NTP clock"
+type = "ntp"
+host = "127.0.0.1"
+port = 123
+max_offset_ms = 25.5
+interval_seconds = 60
+timeout_seconds = 2
+"#;
+        let config = Config::parse(content).expect("NTP config should parse");
+        let monitor = config.monitors[0].to_monitor();
+        assert_eq!(monitor.monitor_type, MonitorType::Ntp);
+        match monitor.config {
+            MonitorConfig::Ntp(config) => {
+                assert_eq!(config.host, "127.0.0.1");
+                assert_eq!(config.port, 123);
+                assert_eq!(config.max_offset_ms, 25.5);
+            }
+            _ => panic!("expected NTP config"),
+        }
+
+        let invalid = content.replace("max_offset_ms = 25.5", "max_offset_ms = -1.0");
+        let errors = Config::parse(&invalid).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|error| { error.line == Some(6) && error.message.contains("max_offset_ms") }),
+            "{errors:?}"
+        );
     }
 
     #[test]

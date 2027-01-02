@@ -320,6 +320,9 @@ fn monitor_hosts(config: Option<&Config>) -> (Vec<String>, bool) {
                 MonitorConfig::Grpc(config) => {
                     hosts.push(config.host.clone());
                 }
+                MonitorConfig::Ntp(config) => {
+                    hosts.push(config.host.clone());
+                }
                 MonitorConfig::Icmp { host, .. } => {
                     hosts.push(host.clone());
                     icmp_required = true;
@@ -774,6 +777,23 @@ tls = true
         let (hosts, icmp_required) = monitor_hosts(Some(&config));
         assert_eq!(hosts, vec!["grpc.internal".to_string()]);
         assert!(!format!("{hosts:?}").contains("super-secret"));
+        assert!(!icmp_required);
+    }
+
+    #[test]
+    fn ntp_hosts_are_included_in_dns_diagnostics() {
+        let config = Config::parse(
+            r#"[[monitors]]
+name = "NTP"
+type = "ntp"
+host = "ntp.internal"
+port = 123
+max_offset_ms = 25.5
+"#,
+        )
+        .unwrap();
+        let (hosts, icmp_required) = monitor_hosts(Some(&config));
+        assert_eq!(hosts, vec!["ntp.internal".to_string()]);
         assert!(!icmp_required);
     }
 

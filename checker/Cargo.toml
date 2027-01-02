@@ -1,6 +1,6 @@
 [package]
 name = "illuin-checker"
-description = "Checker implementations (HTTP, TCP, ICMP, DNS, TLS, STARTTLS, SQL, UDP, gRPC) for Illuin"
+description = "Checker implementations (HTTP, TCP, ICMP, DNS, TLS, STARTTLS, SQL, UDP, gRPC, NTP) for Illuin"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

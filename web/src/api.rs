@@ -314,6 +314,7 @@ async fn create_monitor(
         illuin_core::MonitorConfig::Mysql(_) => illuin_core::MonitorType::Mysql,
         illuin_core::MonitorConfig::Udp(_) => illuin_core::MonitorType::Udp,
         illuin_core::MonitorConfig::Grpc(_) => illuin_core::MonitorType::Grpc,
+        illuin_core::MonitorConfig::Ntp(_) => illuin_core::MonitorType::Ntp,
         illuin_core::MonitorConfig::Dns { .. } => illuin_core::MonitorType::Dns,
         illuin_core::MonitorConfig::Push { .. } => illuin_core::MonitorType::Push,
     };
@@ -1591,6 +1592,55 @@ mod tests {
             let body = to_bytes(response.into_body(), 1024).await.unwrap();
             let body = String::from_utf8_lossy(&body);
             assert!(!body.contains("super"));
+        }
+
+        let response = send(&app, admin_request("DELETE", &monitor_uri, None)).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert!(storage.list_monitors().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn ntp_monitor_rest_crud_preserves_threshold_and_rejects_invalid_config() {
+        let (app, storage) = test_app().await;
+        let input = r#"{"name":"NTP clock","type":"ntp","host":"127.0.0.1","interval_seconds":60,"timeout_seconds":2,"retries":1}"#;
+        let response = send(
+            &app,
+            admin_request("POST", "/api/monitors", Some(input.to_string())),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let mut created = read_json(response).await;
+        assert_eq!(created["monitor_type"], "ntp");
+        assert_eq!(created["config"]["port"], 123);
+        assert_eq!(created["config"]["max_offset_ms"], 100.0);
+        let id = created["id"].as_str().unwrap().to_string();
+        let monitor_uri = format!("/api/monitors/{id}");
+
+        created["config"]["port"] = Value::from(1123);
+        created["config"]["max_offset_ms"] = Value::from(25.5);
+        let response = send(
+            &app,
+            admin_request("PUT", &monitor_uri, Some(created.to_string())),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let updated = read_json(response).await;
+        assert_eq!(updated["config"]["port"], 1123);
+        assert_eq!(updated["config"]["max_offset_ms"], 25.5);
+
+        for input in [
+            r#"{"name":"Invalid NTP","type":"ntp","host":"127.0.0.1","max_offset_ms":-1}"#,
+            r#"{"name":"Invalid NTP","type":"ntp","host":"user:super-secret@example.com"}"#,
+        ] {
+            let response = send(
+                &app,
+                admin_request("POST", "/api/monitors", Some(input.to_string())),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let body = to_bytes(response.into_body(), 1024).await.unwrap();
+            let body = String::from_utf8_lossy(&body);
+            assert!(!body.contains("super-secret"));
         }
 
         let response = send(&app, admin_request("DELETE", &monitor_uri, None)).await;

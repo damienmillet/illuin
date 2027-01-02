@@ -12,6 +12,7 @@
 <tr><td>MySQL</td><td>Explicit host, port, database, username, and <code>password_env</code>. Authenticates and runs only <code>SELECT 1</code>; optional required TLS verifies the certificate and hostname.</td></tr>
 <tr><td>UDP</td><td>Non-empty text/hex payload with exact response-datagram validation or explicit send-only mode, bounded response size, and configurable timeout.</td></tr>
 <tr><td>gRPC Health</td><td>Standard <code>grpc.health.v1.Health/Check</code> for overall or named-service health, with optional required TLS and certificate/hostname verification.</td></tr>
+<tr><td>NTP Clock Drift</td><td>Read-only RFC 5905 client exchange over UDP, with configurable server, port, timeout, and maximum absolute offset in milliseconds.</td></tr>
 <tr><td>DNS</td><td>Host, A/AAAA/CNAME/TXT record type, optional expected value, and optional IP:port resolver.</td></tr>
 <tr><td>Push</td><td>Grace period for inbound heartbeats. Missed heartbeats create incidents; each monitor has a dedicated rotatable push token.</td></tr>
 </tbody>
@@ -102,6 +103,19 @@ timeout_seconds = 2</code></pre>
 <p>Only <code>SERVING</code> is healthy. <code>NOT_SERVING</code>, <code>UNKNOWN</code>, <code>SERVICE_UNKNOWN</code>, unrecognized statuses, unknown services, RPC errors, unavailable servers, and deadline expiry are non-healthy. The existing <code>timeout_seconds</code> covers DNS, connection, TLS negotiation, and the RPC.</p>
 <p><code>tls</code> defaults to <code>false</code>. When true, TLS is required with certificate-chain and hostname verification against embedded Mozilla roots. The configured host is retained for SNI and verification while the connection uses the resolved address. No insecure-verification bypass or custom-CA option is exposed. Errors omit service names, credentials, sensitive metadata, and raw Tonic/transport messages. Success details include <code>grpc_status</code>, <code>service_name_configured</code>, and <code>tls_required</code>.</p>
 <p>gRPC integrates with SQLite, JSON backup, REST, MCP, dashboard forms, and doctor. Backup preserves the service name as operational topology and must be protected accordingly. Tests use the real Tonic client and generated health service against ephemeral loopback fixtures only.</p>
+<h2 id="ntp">NTP clock-drift measurements</h2>
+<p>NTP monitors perform one read-only RFC 5905 client exchange over UDP and never set or discipline the system clock. <code>port</code> defaults to <code>123</code> and <code>max_offset_ms</code> defaults to <code>100</code>. The threshold is a finite, non-negative millisecond value and accepts fractions. The existing <code>timeout_seconds</code> covers DNS, socket setup, send, and response waiting.</p>
+<pre><code>[[monitors]]
+name = "NTP clock drift"
+type = "ntp"
+host = "ntp.example.com"
+port = 123
+max_offset_ms = 100.0
+interval_seconds = 60
+timeout_seconds = 2</code></pre>
+<p>The 48-byte version-4, mode-3 request carries a transmit timestamp. A healthy response must come from the configured socket address, contain exactly 48 bytes, use version 4 and server mode 4, repeat the originate timestamp, have a leap indicator other than <code>3</code>, use stratum <code>1</code> through <code>15</code>, and contain nonzero, chronological receive/transmit timestamps. Malformed, unsynchronized, replayed, and spoofed-origin responses fail closed. These checks are not cryptographic NTS authentication.</p>
+<p>Offset is <code>((t2 - t1) + (t3 - t4)) / 2</code>; round trip is <code>(t4 - t1) - (t3 - t2)</code>. Details contain <code>ntp_offset_ms</code>, <code>ntp_round_trip_ms</code>, <code>ntp_stratum</code>, and <code>ntp_max_abs_offset_ms</code>. Equality with the absolute threshold passes; a larger offset fails with <code>clock_drift</code>, distinct from timeout, DNS/network, and <code>response_mismatch</code> failures.</p>
+<p>This is a single-sample measurement, not a disciplined clock. Network asymmetry and local clock adjustments affect accuracy. NTP integrates with SQLite, JSON backup, REST, MCP, dashboard forms, and doctor; backup preserves host, port, and threshold as operational topology. Tests use deterministic read-only clock samples and ephemeral loopback UDP fixtures only, never public NTP pools.</p>
 <h2 id="dashboard">Dashboard management</h2>
 <p>Owners and admins can create, edit, delete, pause, resume, and run monitors from the server-rendered dashboard; viewers remain read-only. Every action has an equivalent documented REST endpoint. The monitor type is fixed during editing. Credential fields and sensitive URLs are never populated on edit: blank fields preserve existing values, explicit clear checkboxes remove basic auth or headers, and push tokens are displayed only once after creation.</p>
 <p>The monitor-status fragment refreshes every 5 seconds through <code>GET /monitors/status</code> with the active search, group, and status filters. The filter form is not replaced. Automatic updates are silent for screen readers; the keyboard-accessible <strong>Refresh statuses</strong> link announces manual results, preserves focus across swaps, and works as a full-page filtered reload without JavaScript.</p>
@@ -115,5 +129,3 @@ Authorization: Bearer &lt;dedicated-push-token&gt;</code></pre>
 <p>Rotate the token from the operational API when needed. JSON backup excludes push tokens, so rotate or recreate them after recovery.</p>
 <h2 id="latency">Timing details</h2>
 <p>Successful raw checks retain DNS/connect/TLS/TTFB phases when available. Missing phases are omitted rather than reported as zero. Aggregates contribute to total latency but do not invent phase detail. See <a href="status-pages.html">Status pages and latency</a> for charts and supported periods.</p>
-<h2 id="m2">Not yet available</h2>
-<p>The NTP monitor type remains planned M2 work and is not available as a documented monitor type.</p>

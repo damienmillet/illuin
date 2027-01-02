@@ -191,6 +191,7 @@ pub enum IncidentCause {
     BannerMismatch,
     PacketLoss,
     Jitter,
+    ClockDrift,
     ResponseMismatch,
     Unknown,
 }
@@ -208,6 +209,7 @@ impl fmt::Display for IncidentCause {
             IncidentCause::BannerMismatch => write!(f, "banner_mismatch"),
             IncidentCause::PacketLoss => write!(f, "packet_loss"),
             IncidentCause::Jitter => write!(f, "jitter"),
+            IncidentCause::ClockDrift => write!(f, "clock_drift"),
             IncidentCause::ResponseMismatch => write!(f, "response_mismatch"),
             IncidentCause::Unknown => write!(f, "unknown"),
         }
@@ -608,6 +610,29 @@ impl Monitor {
                     ));
                 }
             }
+            MonitorConfig::Ntp(config) => {
+                if config.host.trim().is_empty() {
+                    errors.push(FieldError::new("host", "NTP host cannot be empty"));
+                }
+                if config.host.contains("://")
+                    || config.host.contains('@')
+                    || config.host.chars().any(char::is_whitespace)
+                {
+                    errors.push(FieldError::new(
+                        "host",
+                        "NTP host must be a hostname or IP address without a scheme, userinfo, or whitespace",
+                    ));
+                }
+                if config.port == 0 {
+                    errors.push(FieldError::new("port", "NTP port cannot be 0"));
+                }
+                if !config.max_offset_ms.is_finite() || config.max_offset_ms < 0.0 {
+                    errors.push(FieldError::new(
+                        "max_offset_ms",
+                        "NTP max_offset_ms must be a finite, non-negative number",
+                    ));
+                }
+            }
             MonitorConfig::Dns {
                 host,
                 record_type,
@@ -810,6 +835,24 @@ pub struct GrpcMonitorConfig {
     pub tls: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct NtpMonitorConfig {
+    pub host: String,
+    #[serde(default = "default_ntp_port")]
+    pub port: u16,
+    #[serde(default = "default_ntp_max_offset_ms")]
+    pub max_offset_ms: f64,
+}
+
+fn default_ntp_port() -> u16 {
+    123
+}
+
+fn default_ntp_max_offset_ms() -> f64 {
+    100.0
+}
+
 /// Monitor-type-specific configuration.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -864,6 +907,7 @@ pub enum MonitorConfig {
     Mysql(SqlMonitorConfig),
     Udp(UdpMonitorConfig),
     Grpc(GrpcMonitorConfig),
+    Ntp(NtpMonitorConfig),
     Dns {
         host: String,
         record_type: DnsRecordType,
@@ -1456,6 +1500,7 @@ mod tests {
             "connection_refused"
         );
         assert_eq!(IncidentCause::Jitter.to_string(), "jitter");
+        assert_eq!(IncidentCause::ClockDrift.to_string(), "clock_drift");
         assert_eq!(
             IncidentCause::ResponseMismatch.to_string(),
             "response_mismatch"
@@ -1974,6 +2019,85 @@ mod tests {
 
         assert!(serde_json::from_str::<MonitorConfig>(
             r#"{"type":"grpc","host":"127.0.0.1","port":50051,"danger_accept_invalid_certs":true}"#
+        )
+        .is_err());
+    }
+
+    fn ntp_config() -> NtpMonitorConfig {
+        NtpMonitorConfig {
+            host: "127.0.0.1".to_string(),
+            port: 123,
+            max_offset_ms: 100.0,
+        }
+    }
+
+    #[test]
+    fn ntp_config_defaults_and_validation_are_safe() {
+        let parsed: MonitorConfig =
+            serde_json::from_str(r#"{"type":"ntp","host":"127.0.0.1"}"#).unwrap();
+        let MonitorConfig::Ntp(config) = parsed else {
+            panic!("expected NTP config");
+        };
+        assert_eq!(config.port, 123);
+        assert_eq!(config.max_offset_ms, 100.0);
+        Monitor::new(
+            "NTP".to_string(),
+            MonitorType::Ntp,
+            MonitorConfig::Ntp(config),
+        )
+        .validate()
+        .unwrap();
+
+        for (config, field) in [
+            (
+                NtpMonitorConfig {
+                    host: "user:super-secret@example.com".to_string(),
+                    ..ntp_config()
+                },
+                "host",
+            ),
+            (
+                NtpMonitorConfig {
+                    port: 0,
+                    ..ntp_config()
+                },
+                "port",
+            ),
+            (
+                NtpMonitorConfig {
+                    max_offset_ms: -0.1,
+                    ..ntp_config()
+                },
+                "max_offset_ms",
+            ),
+            (
+                NtpMonitorConfig {
+                    max_offset_ms: f64::NAN,
+                    ..ntp_config()
+                },
+                "max_offset_ms",
+            ),
+            (
+                NtpMonitorConfig {
+                    max_offset_ms: f64::INFINITY,
+                    ..ntp_config()
+                },
+                "max_offset_ms",
+            ),
+        ] {
+            let errors = Monitor::new(
+                "NTP".to_string(),
+                MonitorType::Ntp,
+                MonitorConfig::Ntp(config),
+            )
+            .validate()
+            .unwrap_err();
+            assert!(errors.iter().any(|error| error.contains(field)));
+            assert!(!errors.join("; ").contains("super-secret"));
+        }
+
+        assert!(serde_json::from_str::<MonitorConfig>(
+            r#"{"type":"ntp","host":"127.0.0.1","clock_command":"date -s super-secret"}"#
         )
         .is_err());
     }

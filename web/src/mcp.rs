@@ -387,6 +387,7 @@ impl MonitorDefinition {
             MonitorConfig::Mysql(_) => MonitorType::Mysql,
             MonitorConfig::Udp(_) => MonitorType::Udp,
             MonitorConfig::Grpc(_) => MonitorType::Grpc,
+            MonitorConfig::Ntp(_) => MonitorType::Ntp,
             MonitorConfig::Dns { .. } => MonitorType::Dns,
             MonitorConfig::Push { .. } => MonitorType::Push,
         };
@@ -974,6 +975,25 @@ mod tests {
                 assert!(config.tls);
             }
             _ => panic!("expected gRPC config"),
+        }
+    }
+
+    #[test]
+    fn ntp_monitor_definition_preserves_threshold() {
+        let definition: MonitorDefinition = serde_json::from_value(json!({
+            "name": "NTP clock",
+            "type": "ntp",
+            "host": "127.0.0.1",
+            "port": 123,
+            "max_offset_ms": 25.5
+        }))
+        .unwrap();
+
+        let monitor = definition.into_monitor(Uuid::new_v4());
+        assert_eq!(monitor.monitor_type, MonitorType::Ntp);
+        match monitor.config {
+            MonitorConfig::Ntp(config) => assert_eq!(config.max_offset_ms, 25.5),
+            _ => panic!("expected NTP config"),
         }
     }
 
